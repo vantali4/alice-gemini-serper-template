@@ -402,7 +402,6 @@ async function fetchYrForecast(timeoutMs) {
         time: localDate + " " + hourFmt.format(new Date(item.time)),
         date: localDate,
         temperature_c: instant.air_temperature,
-        feels_c: instant.air_temperature,
         humidity_pct: instant.relative_humidity,
         cloud_pct: instant.cloud_area_fraction,
         wind_m_s: instant.wind_speed,
