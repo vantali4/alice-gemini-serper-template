@@ -110,13 +110,13 @@ function parseTelegramCommand(text) {
   const value = String(text || "")
     .trim()
     .replace(/ё/gi, "е")
-    .replace(/\\s+/g, " ");
+    .replace(/\s+/g, " ");
 
-  // Do not use \\b here: JavaScript word boundaries do not work reliably
+  // Do not use \b here: JavaScript word boundaries do not work reliably
   // with Cyrillic letters because they are not ASCII word characters.
   const action = /(?:отправь|отправить|перешли|переслать|пришли|прислать|скинь|скинуть|перекинь|перекинуть|передай|пересылай)/i;
-  const telegram = /(?:в\\s+)?(?:телеграм(?:е|у)?|telegram)/i;
-  const lastAnswer = /(?:последн(?:ий|его|юю|ем)|предыдущ(?:ий|его|ую|ем)|прошл(?:ый|ого|ую)|этот|свой)\\s+(?:(?:мой|твой|текущий|предыдущий|последний)\\s+)?ответ(?:\\s+(?:алисы|нейросети|gemini))?/i;
+  const telegram = /(?:в\s+)?(?:телеграм(?:е|у)?|telegram)/i;
+  const lastAnswer = /(?:последн(?:ий|его|юю|ем)|предыдущ(?:ий|его|ую|ем)|прошл(?:ый|ого|ую)|этот|свой)\s+(?:(?:мой|твой|текущий|предыдущий|последний)\s+)?ответ(?:\s+(?:алисы|нейросети|gemini))?/i;
 
   if (action.test(value) && lastAnswer.test(value) && telegram.test(value)) {
     return { type: "last_answer" };
@@ -128,12 +128,12 @@ function parseTelegramCommand(text) {
 
   // "Скинь рецепт чизкейка в Telegram" means: generate the requested answer, then forward it.
   // Keep this separate from the explicit "отправь в Telegram: текст" message command.
-  const answerRequest = value.match(/^(?:алиса[\\s,]*)?(?:скинь|скинуть|пришли|прислать|отправь|отправить|перекинь|перекинуть|передай)\\s+(.+?)\\s+(?:в\\s+)?(?:телеграм(?:е|у)?|telegram)[.!?]*$/i);
+  const answerRequest = value.match(/^(?:алиса[\s,]*)?(?:скинь|скинуть|пришли|прислать|отправь|отправить|перекинь|перекинуть|передай)\s+(.+?)\s+(?:в\s+)?(?:телеграм(?:е|у)?|telegram)[.!?]*$/i);
   if (answerRequest && answerRequest[1].trim()) {
     return { type: "answer_request", prompt: answerRequest[1].trim().replace(/[.!?]+$/, "") };
   }
 
-  const match = value.match(/^(?:отправь|отправить|напиши|передай|перешли|переслать|пришли|скинь|перекинь)\\s+(?:(?:мне|сообщение)\\s+)?(?:сообщение\\s+)?(?:в\\s+)?(?:телеграм(?:е|у)?|telegram)(?:\\s*[:;,—-]\\s*|\\s+)([\\s\\S]+)$/i);
+  const match = value.match(/^(?:отправь|отправить|напиши|передай|перешли|переслать|пришли|скинь|перекинь)\s+(?:(?:мне|сообщение)\s+)?(?:сообщение\s+)?(?:в\s+)?(?:телеграм(?:е|у)?|telegram)(?:\s*[:;,—-]\s*|\s+)([\s\\S]+)$/i);
   if (match) {
     const message = match[1].trim().replace(/^["«](.*)["»]$/s, "$1").trim();
     if (lastAnswer.test(message)) return { type: "last_answer" };
