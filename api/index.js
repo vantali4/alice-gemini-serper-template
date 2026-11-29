@@ -207,6 +207,11 @@ function parseTelegramCommand(text) {
   // with Cyrillic letters because they are not ASCII word characters.
   const action = /(?:отправь|отправить|перешли|переслать|пришли|прислать|скинь|скинуть|перекинь|перекинуть|передай|пересылай)/i;
   const telegram = /(?:в\s+)?(?:телеграм(?:е|у)?|telegram)/i;
+
+  // Explicit voice command: send the previously spoken list to Telegram.
+  if (/^(?:алиса[\s,]*)?(?:отправь|отправить|перешли|переслать|пришли|прислать|скинь|скинуть|перекинь|перекинуть)\s+(?:мне\s+)?список[.!?]*$/i.test(value)) {
+    return { type: "last_list" };
+  }
   const lastAnswer = /(?:последн(?:ий|его|юю|ем)|предыдущ(?:ий|его|ую|ем)|прошл(?:ый|ого|ую)|этот|свой)\s+(?:(?:мой|твой|текущий|предыдущий|последний)\s+)?ответ(?:\s+(?:алисы|нейросети|gemini))?/i;
 
   if (action.test(value) && lastAnswer.test(value) && telegram.test(value)) {
@@ -240,6 +245,18 @@ function findLastAssistantAnswer(history) {
     item.text &&
     !/^(?:отправлено в telegram|сообщение отправлено в telegram|последний ответ отправлен в telegram|не удалось отправить сообщение в telegram|telegram пока не настроен|сообщение слишком длинное|в этой беседе пока нет предыдущего ответа|скажи, например)/i.test(item.text.trim())
   )?.text || "";
+}
+
+function formatTelegramList(value) {
+  let text = String(value || "").replace(/\r/g, "").trim();
+  if (!text) return "";
+  text = text
+    .replace(/\s+(?=(?:[-•*]\s+|\d{1,2}[.)]\s+))/g, "\n")
+    .replace(/\s+(?=(?:[1-9]\d?\s*[:.)]\s+))/g, "\n");
+  const lines = text.split(/\n+/).map(line =>
+    line.replace(/^\s*(?:[-•*]|\d{1,2}[.)])\s*/, "").trim()
+  ).filter(Boolean);
+  return lines.length > 1 ? lines.join("\n") : text.replace(/\s*;\s*/g, "\n").trim();
 }
 
 function appendHistory(history, userText, assistantText) {
@@ -946,10 +963,11 @@ export default async function handler(req, res) {
     : text;
   if (telegramCommand && !sendGeneratedAnswerToTelegram) {
     let telegramText = "";
-    if (telegramCommand.type === "last_answer") {
+    if (telegramCommand.type === "last_answer" || telegramCommand.type === "last_list") {
       telegramText = findLastAssistantAnswer(oldHistory);
+      if (telegramCommand.type === "last_list") telegramText = formatTelegramList(telegramText);
       if (!telegramText) {
-        const reply = "В этой беседе пока нет предыдущего ответа, который можно отправить.";
+        const reply = "В этой беседе пока нет предыдущего списка или ответа, который можно отправить.";
         return res.status(200).json(aliceResponse(reply, false, appendHistory(oldHistory, text, reply)));
       }
     } else if (telegramCommand.type === "message") {
@@ -967,9 +985,11 @@ export default async function handler(req, res) {
     const result = await sendTelegramMessage(telegramText, telegramCommand.type);
     let reply;
     if (result.ok) {
-      reply = telegramCommand.type === "last_answer"
-        ? "Последний ответ отправлен в Telegram."
-        : "Сообщение отправлено в Telegram.";
+      reply = telegramCommand.type === "last_list"
+        ? "Список отправлен в Telegram, каждый пункт отдельной строкой."
+        : telegramCommand.type === "last_answer"
+          ? "Последний ответ отправлен в Telegram."
+          : "Сообщение отправлено в Telegram.";
     } else if (result.reason === "too_long") {
       reply = "Сообщение слишком длинное для отправки. Сократи его и попробуй ещё раз.";
     } else {
