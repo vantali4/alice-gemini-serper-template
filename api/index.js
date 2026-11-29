@@ -75,7 +75,18 @@ async function fetchChannelMessages() {
     clearTimeout(timer);
   }
 }
-function channelCommand(t) { const v=String(t||"").toLowerCase().replace(/ё/g,"е"); if(/продолжи|дальше/.test(v))return "continue"; if(/кратк|перескаж|обзор|сводк/.test(v))return "summary"; if(/прочита|зачитай|последн.{0,20}20/.test(v))return "read"; return null; }
+function channelCommand(t) {
+  const v = String(t || "").toLowerCase().replace(/ё/g, "е").trim();
+  const numbered = v.match(/(?:прочита(?:й|ть)?|зачита(?:й|ть)?|озвуч(?:ь|ить)?|слушать)\\s+(?:сообщение\\s+)?(\\d{1,2})|(?:сообщение\\s+)(\\d{1,2})/i);
+  if (numbered) {
+    const n = Number(numbered[1] || numbered[2]);
+    if (n >= 1 && n <= CHANNEL_MAX_MESSAGES) return { type: "single", number: n };
+  }
+  if (/продолжи|дальше/.test(v)) return { type: "continue" };
+  if (/кратк|перескаж|обзор|сводк/.test(v)) return { type: "summary" };
+  if (/прочита|зачитай|последн.{0,20}20/.test(v)) return { type: "read" };
+  return null;
+}
 function aliceResponse(text, endSession = false, history = [], extraState = {}) {
   return {
     version: "1.0",
@@ -625,14 +636,39 @@ export default async function handler(req, res) {
   const feedCmd = channelCommand(text);
   if (feedCmd) {
     try {
+      const cmdType = typeof feedCmd === "string" ? feedCmd : feedCmd.type;
       let feed = feedState && Array.isArray(feedState.messages) ? feedState : null;
-      if (feedCmd !== "continue" || !feed) { const messages = await fetchChannelMessages(); if (!messages.length) { const reply="Не удалось получить публикации канала. Попробуй позже."; return res.status(200).json(aliceResponse(reply,false,oldHistory)); } feed={messages,index:0}; }
-      if (feedCmd === "summary") { const prompt="Сделай краткий нейтральный пересказ публикаций ниже, без добавления фактов и повторов. Ответ для озвучивания, до 850 символов:\n\n"+feed.messages.join("\n\n"); const summary=await askGemini(prompt,[], "",Math.min(2000,Math.max(0,remainingMs()-150))); return res.status(200).json(aliceResponse(summary,false,appendHistory(oldHistory,text,summary))); }
-      const start=Math.max(0,Number(feed.index)||0), end=Math.min(feed.messages.length,start+CHANNEL_READ_BATCH);
-      const chunk=feed.messages.slice(start,end).map((m,i)=>"Сообщение "+(start+i+1)+". "+m).join(" ");
-      const reply=(chunk||"Публикаций больше нет.")+(end<feed.messages.length?" Скажи: продолжи.":" Это все доступные публикации.");
-      return res.status(200).json(aliceResponse(reply,false,appendHistory(oldHistory,text,reply),{feed:{messages:feed.messages,index:end}}));
-    } catch { const reply="Не удалось обработать публикации канала. Попробуй ещё раз."; return res.status(200).json(aliceResponse(reply,false,oldHistory)); }
+      if (cmdType !== "continue" || !feed) {
+        const messages = await fetchChannelMessages();
+        if (!messages.length) {
+          const reply = "Не удалось получить публикации канала. Попробуй позже.";
+          return res.status(200).json(aliceResponse(reply, false, oldHistory));
+        }
+        feed = { messages, index: 0 };
+      }
+      if (cmdType === "single") {
+        const n = feedCmd.number;
+        if (n > feed.messages.length) {
+          const reply = "В доступных публикациях только " + feed.messages.length + " сообщений. Номер " + n + " не найден.";
+          return res.status(200).json(aliceResponse(reply, false, appendHistory(oldHistory, text, reply), { feed }));
+        }
+        const reply = "Сообщение " + n + ". " + feed.messages[n - 1];
+        return res.status(200).json(aliceResponse(reply, false, appendHistory(oldHistory, text, reply), { feed }));
+      }
+      if (cmdType === "summary") {
+        const prompt = "Сделай краткий нейтральный пересказ публикаций ниже, без добавления фактов и повторов. Ответ для озвучивания, до 850 символов:\n\n" + feed.messages.join("\n\n");
+        const summary = await askGemini(prompt, [], "", Math.min(2000, Math.max(0, remainingMs() - 150)));
+        return res.status(200).json(aliceResponse(summary, false, appendHistory(oldHistory, text, summary), { feed }));
+      }
+      const startIndex = Math.max(0, Number(feed.index) || 0);
+      const endIndex = Math.min(feed.messages.length, startIndex + CHANNEL_READ_BATCH);
+      const chunk = feed.messages.slice(startIndex, endIndex).map((m, i) => "Сообщение " + (startIndex + i + 1) + ". " + m).join(" ");
+      const reply = (chunk || "Публикаций больше нет.") + (endIndex < feed.messages.length ? " Скажи: продолжи." : " Это все доступные публикации.");
+      return res.status(200).json(aliceResponse(reply, false, appendHistory(oldHistory, text, reply), { feed: { messages: feed.messages, index: endIndex } }));
+    } catch {
+      const reply = "Не удалось обработать публикации канала. Попробуй ещё раз.";
+      return res.status(200).json(aliceResponse(reply, false, oldHistory));
+    }
   }
 
   // Telegram commands are handled locally unless they explicitly ask Gemini to create an answer.
