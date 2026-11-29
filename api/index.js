@@ -44,11 +44,7 @@ const SYSTEM_PROMPT = [
   "Не перегружай ответ вступлениями, повторами и не относящимися к вопросу подробностями. Главные приоритеты — достоверность, понятность и практическая польза."
 ].join(" ");
 
-const CHANNELS = {
-  rvvoenkor: { name: "РВвоенкор", url: "https://t.me/s/RVvoenkor" },
-  kotenok: { name: "Военкор Котенок", url: "https://t.me/s/voenkorKotenok" }
-};
-const DEFAULT_CHANNEL = "rvvoenkor";
+const CHANNEL_URL = "https://t.me/s/RVvoenkor";
 const CHANNEL_MAX_MESSAGES = 20;
 const CHANNEL_READ_BATCH = 4;
 function stripChannelHtml(v) {
@@ -64,7 +60,7 @@ function stripChannelHtml(v) {
     .replace(/\s+/g, " ")
     .trim();
 }
-async function fetchChannelMessages(channelId = DEFAULT_CHANNEL) {\n  const CHANNEL_URL = (CHANNELS[channelId] || CHANNELS[DEFAULT_CHANNEL]).url;
+async function fetchChannelMessages() {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), 1500);
   try {
@@ -81,8 +77,6 @@ async function fetchChannelMessages(channelId = DEFAULT_CHANNEL) {\n  const CHAN
 }
 function channelCommand(t) {
   const v = String(t || "").toLowerCase().replace(/ё/g, "е").trim();
-  if (/котенок|котен|kotenok/.test(v) && /(?:выб|переключ|смен|канал|слуш|чита)/.test(v)) return { type: "select", channel: "kotenok" };
-  if (/военкор|rvvoenkor|рввоенкор/.test(v) && /(?:выб|переключ|смен|канал|слуш|чита)/.test(v)) return { type: "select", channel: "rvvoenkor" };
   const numbered = v.match(/(?:прочита(?:й|ть)?|зачита(?:й|ть)?|озвуч(?:ь|ить)?|слушать)\s+(?:сообщение\s+)?(\d{1,2})|(?:сообщение\s+)(\d{1,2})/i);
   if (numbered) {
     const n = Number(numbered[1] || numbered[2]);
@@ -620,7 +614,7 @@ export default async function handler(req, res) {
   const text = commandText || utteranceText;
   const suppliedHistory = body?.state?.session?.history ?? body?.state?.history ?? body?.session_state?.history;
   const oldHistory = safeHistory(suppliedHistory);
-  const feedState = body?.state?.session?.feed ?? body?.state?.feed ?? body?.session_state?.feed ?? null;\n  const selectedChannel = body?.state?.session?.channel ?? body?.state?.channel ?? body?.session_state?.channel ?? DEFAULT_CHANNEL;
+  const feedState = body?.state?.session?.feed ?? body?.state?.feed ?? body?.session_state?.feed ?? null;
   console.info("Alice request received:", JSON.stringify({
     command_length: commandText.length,
     original_utterance_length: utteranceText.length,
@@ -642,45 +636,41 @@ export default async function handler(req, res) {
   const feedCmd = channelCommand(text);
   if (feedCmd) {
     try {
-      const cmdType = feedCmd.type;
-      const activeChannel = cmdType === "select" ? feedCmd.channel : selectedChannel;
-      if (cmdType === "select") {
-        const reply = "Выбран канал " + CHANNELS[activeChannel].name + ". Скажи: прочитай последние сообщения, кратко перескажи или прочитай сообщение номер.";
-        return res.status(200).json(aliceResponse(reply, false, appendHistory(oldHistory, text, reply), { channel: activeChannel, feed: null }));
-      }
-      let feed = feedState && feedState.channel === activeChannel && Array.isArray(feedState.messages) ? feedState : null;
+      const cmdType = typeof feedCmd === "string" ? feedCmd : feedCmd.type;
+      let feed = feedState && Array.isArray(feedState.messages) ? feedState : null;
       if (cmdType !== "continue" || !feed) {
-        const messages = await fetchChannelMessages(activeChannel);
+        const messages = await fetchChannelMessages();
         if (!messages.length) {
           const reply = "Не удалось получить публикации канала. Попробуй позже.";
-          return res.status(200).json(aliceResponse(reply, false, oldHistory, { channel: activeChannel }));
+          return res.status(200).json(aliceResponse(reply, false, oldHistory));
         }
-        feed = { messages, index: 0, channel: activeChannel };
+        feed = { messages, index: 0 };
       }
       if (cmdType === "single") {
         const n = feedCmd.number;
         if (n > feed.messages.length) {
           const reply = "В доступных публикациях только " + feed.messages.length + " сообщений. Номер " + n + " не найден.";
-          return res.status(200).json(aliceResponse(reply, false, appendHistory(oldHistory, text, reply), { feed, channel: activeChannel }));
+          return res.status(200).json(aliceResponse(reply, false, appendHistory(oldHistory, text, reply), { feed }));
         }
         const reply = "Сообщение " + n + ". " + feed.messages[n - 1];
-        return res.status(200).json(aliceResponse(reply, false, appendHistory(oldHistory, text, reply), { feed, channel: activeChannel }));
+        return res.status(200).json(aliceResponse(reply, false, appendHistory(oldHistory, text, reply), { feed }));
       }
       if (cmdType === "summary") {
         const prompt = "Сделай краткий нейтральный пересказ публикаций ниже, без добавления фактов и повторов. Ответ для озвучивания, до 850 символов:\n\n" + feed.messages.join("\n\n");
         const summary = await askGemini(prompt, [], "", Math.min(2000, Math.max(0, remainingMs() - 150)));
-        return res.status(200).json(aliceResponse(summary, false, appendHistory(oldHistory, text, summary), { feed, channel: activeChannel }));
+        return res.status(200).json(aliceResponse(summary, false, appendHistory(oldHistory, text, summary), { feed }));
       }
       const startIndex = Math.max(0, Number(feed.index) || 0);
       const endIndex = Math.min(feed.messages.length, startIndex + CHANNEL_READ_BATCH);
       const chunk = feed.messages.slice(startIndex, endIndex).map((m, i) => "Сообщение " + (startIndex + i + 1) + ". " + m).join(" ");
       const reply = (chunk || "Публикаций больше нет.") + (endIndex < feed.messages.length ? " Скажи: продолжи." : " Это все доступные публикации.");
-      return res.status(200).json(aliceResponse(reply, false, appendHistory(oldHistory, text, reply), { feed: { messages: feed.messages, index: endIndex, channel: activeChannel }, channel: activeChannel }));
+      return res.status(200).json(aliceResponse(reply, false, appendHistory(oldHistory, text, reply), { feed: { messages: feed.messages, index: endIndex } }));
     } catch {
       const reply = "Не удалось обработать публикации канала. Попробуй ещё раз.";
       return res.status(200).json(aliceResponse(reply, false, oldHistory));
     }
   }
+
   // Telegram commands are handled locally unless they explicitly ask Gemini to create an answer.
   const telegramCommand = parseTelegramCommand(text);
   const sendGeneratedAnswerToTelegram = telegramCommand?.type === "answer_request";
