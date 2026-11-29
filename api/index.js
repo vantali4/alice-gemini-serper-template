@@ -986,7 +986,7 @@ export default async function handler(req, res) {
   if (telegramCommand && !sendGeneratedAnswerToTelegram) {
     let telegramText = "";
     if (telegramCommand.type === "last_list") {
-      const reply = "Хорошо. Диктуй список, а я отправлю его в Telegram. Каждый пункт будет с новой строки. Чтобы отменить, скажи «отмена».";
+      const reply = "Диктуй.";
       return res.status(200).json(aliceResponse(reply, false, appendHistory(oldHistory, text, reply), { telegram_list_pending: true }));
     }
     if (telegramCommand.type === "last_answer") {
