@@ -291,7 +291,7 @@ async function searchWeb(query, timeoutMs) {
     : normalizedQuery;
   const searchBody = {
     q: effectiveQuery,
-    gl: /молдов|республика молдова|кишинев|кишинёв|republica\\s+moldova|moldova/i.test(normalizedQuery) ? "md" : "ru",
+    gl: /молдов|республика молдова|кишинев|кишинёв|republica\s+moldova|moldova/i.test(normalizedQuery) ? "md" : "ru",
     hl: moldovanLegalQuery ? "ro" : "ru",
     num: 10,
     ...(timeFilter ? { tbs: timeFilter } : {})
@@ -385,7 +385,7 @@ async function searchWeb(query, timeoutMs) {
     let protocol = "";
     try {
       const parsedUrl = new URL(link);
-      domain = parsedUrl.hostname.replace(/^www\\./i, "");
+      domain = parsedUrl.hostname.replace(/^www\./i, "");
       protocol = parsedUrl.protocol;
     } catch {
       continue;
@@ -419,7 +419,7 @@ async function searchWeb(query, timeoutMs) {
     answer_box: Boolean(answerBox),
     duration_ms: Date.now() - startedAt
   }));
-  return items.length ? items.join("\\n") : "";
+  return items.length ? items.join("\n") : "";
 }
 
 async function askGemini(text, history, searchContext, timeoutMs) {
