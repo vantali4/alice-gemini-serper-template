@@ -112,23 +112,23 @@ function parseTelegramCommand(text) {
     .replace(/ё/gi, "е")
     .replace(/\\s+/g, " ");
 
-  const action = /\\b(?:отправь|отправить|перешли|переслать|перешли|перешли-ка|пришли|прислать|скинь|скинуть|перекинь|перекинуть|передай|пересылай)\\b/i;
-  const telegram = /\\b(?:в\\s+)?(?:телеграм(?:е|у)?|telegram)\\b/i;
-  const lastAnswer = /\\b(?:последн(?:ий|его|юю|ем)|предыдущ(?:ий|его|ую|ем)|прошл(?:ый|ого|ую)|этот|свой)\\s+(?:(?:мой|твой|текущий|предыдущий|последний)\\s+)?ответ(?:\\s+(?:алисы|нейросети|gemini))?\\b/i;
+  // Do not use \\b here: JavaScript word boundaries do not work reliably
+  // with Cyrillic letters because they are not ASCII word characters.
+  const action = /(?:отправь|отправить|перешли|переслать|пришли|прислать|скинь|скинуть|перекинь|перекинуть|передай|пересылай)/i;
+  const telegram = /(?:в\\s+)?(?:телеграм(?:е|у)?|telegram)/i;
+  const lastAnswer = /(?:последн(?:ий|его|юю|ем)|предыдущ(?:ий|его|ую|ем)|прошл(?:ый|ого|ую)|этот|свой)\\s+(?:(?:мой|твой|текущий|предыдущий|последний)\\s+)?ответ(?:\\s+(?:алисы|нейросети|gemini))?/i;
 
   if (action.test(value) && lastAnswer.test(value) && telegram.test(value)) {
     return { type: "last_answer" };
   }
 
-  // Also accept short natural commands where "Telegram" comes before the action.
-  if (telegram.test(value) && action.test(value) && /\\b(?:ответ|последн|предыдущ|прошл)\\w*/i.test(value)) {
+  if (telegram.test(value) && action.test(value) && /(?:ответ|последн|предыдущ|прошл)/i.test(value)) {
     return { type: "last_answer" };
   }
 
   const match = value.match(/^(?:отправь|отправить|напиши|передай|перешли|переслать|пришли|скинь|перекинь)\\s+(?:(?:мне|сообщение)\\s+)?(?:сообщение\\s+)?(?:в\\s+)?(?:телеграм(?:е|у)?|telegram)(?:\\s*[:;,—-]\\s*|\\s+)([\\s\\S]+)$/i);
   if (match) {
     const message = match[1].trim().replace(/^["«](.*)["»]$/s, "$1").trim();
-    // A request to forward the answer must not be treated as a literal message.
     if (lastAnswer.test(message)) return { type: "last_answer" };
     return message ? { type: "message", text: message } : { type: "missing_message" };
   }
@@ -463,9 +463,20 @@ export default async function handler(req, res) {
   const startedAt = Date.now();
   const remainingMs = () => TOTAL_RESPONSE_BUDGET_MS - (Date.now() - startedAt);
   const body = req.body && typeof req.body === "object" ? req.body : {};
-  const text = String(body?.request?.command || body?.request?.original_utterance || "").trim();
+  const commandText = String(body?.request?.command || "").trim();
+  const utteranceText = String(body?.request?.original_utterance || "").trim();
+  const text = commandText || utteranceText;
   const suppliedHistory = body?.state?.session?.history ?? body?.state?.history ?? body?.session_state?.history;
   const oldHistory = safeHistory(suppliedHistory);
+  console.info("Alice request received:", JSON.stringify({
+    command_length: commandText.length,
+    original_utterance_length: utteranceText.length,
+    has_telegram_word: /телеграм|telegram/i.test(text),
+    has_action_word: /отправ|переш|пересл|пришл|скин|перекин|переда/i.test(text),
+    has_answer_word: /ответ/i.test(text),
+    history_count: oldHistory.length,
+    has_previous_assistant_answer: Boolean(findLastAssistantAnswer(oldHistory))
+  }));
 
   if (!text) {
     return res.status(200).json(aliceResponse(
