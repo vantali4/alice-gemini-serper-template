@@ -126,6 +126,13 @@ function parseTelegramCommand(text) {
     return { type: "last_answer" };
   }
 
+  // "Скинь рецепт чизкейка в Telegram" means: generate the requested answer, then forward it.
+  // Keep this separate from the explicit "отправь в Telegram: текст" message command.
+  const answerRequest = value.match(/^(?:алиса[\\s,]*)?(?:скинь|скинуть|пришли|прислать|отправь|отправить|перекинь|перекинуть|передай)\\s+(.+?)\\s+(?:в\\s+)?(?:телеграм(?:е|у)?|telegram)[.!?]*$/i);
+  if (answerRequest && answerRequest[1].trim()) {
+    return { type: "answer_request", prompt: answerRequest[1].trim().replace(/[.!?]+$/, "") };
+  }
+
   const match = value.match(/^(?:отправь|отправить|напиши|передай|перешли|переслать|пришли|скинь|перекинь)\\s+(?:(?:мне|сообщение)\\s+)?(?:сообщение\\s+)?(?:в\\s+)?(?:телеграм(?:е|у)?|telegram)(?:\\s*[:;,—-]\\s*|\\s+)([\\s\\S]+)$/i);
   if (match) {
     const message = match[1].trim().replace(/^["«](.*)["»]$/s, "$1").trim();
@@ -486,9 +493,11 @@ export default async function handler(req, res) {
     ));
   }
 
-  // Telegram commands are handled locally: they do not consume Gemini or search time.
+  // Telegram commands are handled locally unless they explicitly ask Gemini to create an answer.
   const telegramCommand = parseTelegramCommand(text);
-  if (telegramCommand) {
+  const sendGeneratedAnswerToTelegram = telegramCommand?.type === "answer_request";
+  const requestText = sendGeneratedAnswerToTelegram ? telegramCommand.prompt : text;
+  if (telegramCommand && !sendGeneratedAnswerToTelegram) {
     let telegramText = "";
     if (telegramCommand.type === "last_answer") {
       telegramText = findLastAssistantAnswer(oldHistory);
@@ -525,36 +534,48 @@ export default async function handler(req, res) {
 
   try {
     let searchContext = "";
-    const searchNeeded = shouldSearch(text, oldHistory);
+    const searchNeeded = shouldSearch(requestText, oldHistory);
     if (searchNeeded && process.env.SERPER_API_KEY) {
       // For follow-up questions, include the previous searched topic in the query.
-      const searchQuery = buildSearchQuery(text, oldHistory);
-      // Keep the search budget short because Alice expects a response within 4.5 seconds.
-      searchContext = await searchWeb(searchQuery, Math.min(SERPER_TIMEOUT_MS, Math.max(0, remainingMs() - 2800)));
+      const searchQuery = buildSearchQuery(requestText, oldHistory);
+      // Reserve time for Gemini and the Telegram send when this is a send-answer request.
+      const reservedMs = sendGeneratedAnswerToTelegram ? 3100 : 2800;
+      searchContext = await searchWeb(searchQuery, Math.min(SERPER_TIMEOUT_MS, Math.max(0, remainingMs() - reservedMs)));
       if (!searchContext) {
         console.warn("Search intent detected, but no search results were available.");
       }
     }
 
     const answer = await askGemini(
-      text,
+      requestText,
       oldHistory,
       searchContext,
-      Math.max(0, Math.min(GEMINI_TIMEOUT_MS, remainingMs() - 100))
+      Math.max(0, Math.min(GEMINI_TIMEOUT_MS, remainingMs() - (sendGeneratedAnswerToTelegram ? 950 : 100)))
     );
+
+    let reply = answer;
+    if (sendGeneratedAnswerToTelegram) {
+      const delivery = await sendTelegramMessage(answer, "generated_answer");
+      reply = delivery.ok
+        ? "Готово. Ответ отправлен в Telegram."
+        : delivery.reason === "too_long"
+          ? "Ответ подготовлен, но слишком длинный для отправки в Telegram."
+          : "Ответ подготовлен, но отправить его в Telegram не удалось. Попробуй ещё раз.";
+    }
 
     const history = [
       ...oldHistory,
-      { role: "user", text: text.slice(0, MAX_HISTORY_MESSAGE_CHARS) },
+      { role: "user", text: requestText.slice(0, MAX_HISTORY_MESSAGE_CHARS) },
       { role: "model", text: answer.slice(0, MAX_HISTORY_MESSAGE_CHARS) }
     ].slice(-MAX_HISTORY_MESSAGES);
 
     console.info("Alice request completed:", JSON.stringify({
       type: "success",
       search_used: Boolean(searchContext),
+      telegram_send_requested: sendGeneratedAnswerToTelegram,
       duration_ms: Date.now() - startedAt
     }));
-    return res.status(200).json(aliceResponse(answer, false, history));
+    return res.status(200).json(aliceResponse(reply, false, history));
   } catch (error) {
     const safeError = error?.message === "AbortError" ? "TIME_BUDGET_EXHAUSTED" : error;
     console.warn("Alice request returned a fallback response:", JSON.stringify({
