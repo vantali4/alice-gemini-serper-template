@@ -76,7 +76,21 @@ function fitAliceText(value) {
 }
 
 function isSearchIntent(text) {
-  return /\b(latest|today|current|news|weather|price|exchange rate|recent|search|look up)\b|сегодня|сейчас|последн|недавно|за последнее время|в последнее время|за последние (дни|недели|месяцы|годы)|в этом году|новост|погод|курс валют|найди|поищи|актуальн|сколько стоит|свежие данные|текущ(ая|ий|ие)|на данный момент|последние обновления|что нового|что насч[её]т|новые функции|обновил|обновила|выпустил|выпустила|релиз|объявил|объявила|запустил|запустила|стоимость|цена|котировки|законодательств|изменени.{0,30}(?:закон|кодекс|правил)|(?:закон|кодекс|правил).{0,30}изменени|за последн(ие|юю) (24 часа|неделю|месяц)/i.test(text);
+  const value = String(text || "").trim();
+  if (!value) return false;
+
+  // Default to Gemini. Search is reserved for explicit web-search requests
+  // and clearly time-sensitive facts that Gemini's built-in knowledge may not know.
+  const explicitSearch = /\b(search|look up|google)\b|найди(?:\s+в\s+интернете)?|поищи(?:\s+в\s+интернете)?|загугли|проверь\s+(?:в\s+интернете|по\s+источникам)|посмотри\s+в\s+интернете|найти\s+в\s+сети/i;
+  if (explicitSearch.test(value)) return true;
+
+  const currentTimeMarker = /сегодня|сейчас|на\s+данный\s+момент|в\s+настоящее\s+время|последн(?:ие|яя|ий|его)|свеж(?:ие|ая|ий)\s+данн|актуальн|за\s+последн(?:ие|юю)\s+(?:24\s+часа|сутки|недел|месяц)|в\s+этом\s+году|в\s+202[5-9]|\b(latest|today|currently|current|recent|up\s+to\s+date)\b/i;
+  const volatileTopic = /новост|событи|погод|прогноз|курс\s+валют|обменн(?:ый|ого)\s+курс|котиров|цен[аы]?|стоимост|сколько\s+стоит|расписани|наличи[ея]|открыт(?:о|а|ы)?\s+сейчас|релиз|обновлени|верси(?:я|и)|законодательств|законопроект|изменени.{0,35}(?:закон|кодекс|правил)|(?:закон|кодекс|правил).{0,35}изменени|\b(news|weather|forecast|exchange\s+rate|stock\s+price|schedule|release|updates?|price)\b/i;
+
+  // A few questions are inherently time-sensitive even without an explicit date.
+  const inherentlyCurrent = /(?:кто\s+сейчас|какой\s+сейчас|какая\s+сейчас|какие\s+сейчас).{0,45}(?:президент|премьер-министр|министр|глава|руководител)|(?:действу(?:ет|ющий)|вступил(?:а|о)?\s+в\s+силу).{0,60}(?:закон|кодекс|правил|постановлен)|(?:цена|стоимость|сколько\s+стоит).{0,70}(?:iphone|samsung|автомобил|билет|тариф|подписк|модель|товар)/i;
+
+  return (currentTimeMarker.test(value) && volatileTopic.test(value)) || inherentlyCurrent.test(value);
 }
 
 function isSearchFollowUp(text) {
