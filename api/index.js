@@ -253,10 +253,11 @@ function formatTelegramList(value) {
   text = text
     .replace(/\s+(?=(?:[-•*]\s+|\d{1,2}[.)]\s+))/g, "\n")
     .replace(/\s+(?=(?:[1-9]\d?\s*[:.)]\s+))/g, "\n");
-  const lines = text.split(/\n+/).map(line =>
-    line.replace(/^\s*(?:[-•*]|\d{1,2}[.)])\s*/, "").trim()
-  ).filter(Boolean);
-  return lines.length > 1 ? lines.join("\n") : text.replace(/\s*;\s*/g, "\n").trim();
+  const lines = text
+    .split(/\n+|\s*[;,]\s*/)
+    .map(line => line.replace(/^\s*(?:[-•*]|\d{1,2}[.)])\s*/, "").trim())
+    .filter(Boolean);
+  return lines.join("\n");
 }
 
 function appendHistory(history, userText, assistantText) {
@@ -985,7 +986,7 @@ export default async function handler(req, res) {
   if (telegramCommand && !sendGeneratedAnswerToTelegram) {
     let telegramText = "";
     if (telegramCommand.type === "last_list") {
-      const reply = "Хорошо. Продиктуй список целиком, а я отправлю его в Telegram. Каждый пункт будет с новой строки. Чтобы отменить, скажи «отмена».";
+      const reply = "Хорошо. Диктуй список, а я отправлю его в Telegram. Каждый пункт будет с новой строки. Чтобы отменить, скажи «отмена».";
       return res.status(200).json(aliceResponse(reply, false, appendHistory(oldHistory, text, reply), { telegram_list_pending: true }));
     }
     if (telegramCommand.type === "last_answer") {
