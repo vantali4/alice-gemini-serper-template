@@ -3,8 +3,8 @@ const MAX_HISTORY_MESSAGES = 12;
 const MAX_HISTORY_MESSAGE_CHARS = 1000;
 const MAX_ALICE_TEXT = 1024;
 const TOTAL_RESPONSE_BUDGET_MS = 4200;
-const SERPER_TIMEOUT_MS = 1100;
-const GEMINI_TIMEOUT_MS = 3000;
+const SERPER_TIMEOUT_MS = 1400;
+const GEMINI_TIMEOUT_MS = 2800;
 
 const SYSTEM_PROMPT = [
   "Ты — умный и практичный голосовой помощник Яндекс Алисы. Твоя задача — давать точные, полезные и понятные ответы.",
@@ -193,7 +193,7 @@ async function searchWeb(query, timeoutMs) {
     if (items.length < 2) {
       console.warn("Serper returned fewer than two distinct usable sources.");
     }
-    return items.length ? items.join("\\n") : "";
+    return items.length ? items.join("\n") : "";
   } catch (error) {
     console.warn("Serper request did not finish in time; continuing without search.");
     return "";
@@ -330,7 +330,7 @@ export default async function handler(req, res) {
       // For follow-up questions, include the previous searched topic in the query.
       const searchQuery = buildSearchQuery(text, oldHistory);
       // Keep the search budget short because Alice expects a response within 4.5 seconds.
-      searchContext = await searchWeb(searchQuery, Math.min(SERPER_TIMEOUT_MS, Math.max(0, remainingMs() - 3100)));
+      searchContext = await searchWeb(searchQuery, Math.min(SERPER_TIMEOUT_MS, Math.max(0, remainingMs() - 2800)));
       if (!searchContext) {
         console.warn("Search intent detected, but no search results were available.");
       }
