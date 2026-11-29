@@ -139,14 +139,27 @@ function appendHistory(history, userText, assistantText) {
   ].slice(-MAX_HISTORY_MESSAGES);
 }
 
-async function sendTelegramMessage(message) {
+async function sendTelegramMessage(message, commandType = "unknown") {
   const token = process.env.TELEGRAM_BOT_TOKEN;
   const chatId = process.env.TELEGRAM_CHAT_ID;
-  if (!token || !chatId) return { ok: false, reason: "not_configured" };
-
   const text = String(message || "").trim();
-  if (!text) return { ok: false, reason: "empty_message" };
-  if (text.length > 3900) return { ok: false, reason: "too_long" };
+  const logContext = {
+    command_type: commandType,
+    message_length: text.length
+  };
+
+  if (!token || !chatId) {
+    console.warn("Telegram send skipped:", JSON.stringify({ ...logContext, reason: "not_configured" }));
+    return { ok: false, reason: "not_configured" };
+  }
+  if (!text) {
+    console.warn("Telegram send skipped:", JSON.stringify({ ...logContext, reason: "empty_message" }));
+    return { ok: false, reason: "empty_message" };
+  }
+  if (text.length > 3900) {
+    console.warn("Telegram send skipped:", JSON.stringify({ ...logContext, reason: "too_long" }));
+    return { ok: false, reason: "too_long" };
+  }
 
   const startedAt = Date.now();
   try {
@@ -161,25 +174,35 @@ async function sendTelegramMessage(message) {
     );
 
     if (!response.ok || jsonError || data?.ok !== true) {
+      const description = typeof data?.description === "string"
+        ? data.description.replace(/[\\r\\n\\t]+/g, " ").slice(0, 200)
+        : undefined;
       console.warn("Telegram send failed:", JSON.stringify({
+        ...logContext,
         type: !response.ok ? "http_error" : jsonError ? "invalid_json" : "api_error",
         status: response.status,
+        telegram_error_code: Number.isFinite(Number(data?.error_code)) ? Number(data.error_code) : undefined,
+        description,
         duration_ms: Date.now() - startedAt
       }));
       return { ok: false, reason: "send_failed" };
     }
 
     console.info("Telegram message sent:", JSON.stringify({
+      ...logContext,
       type: "success",
       duration_ms: Date.now() - startedAt
     }));
     return { ok: true };
   } catch (error) {
+    const timedOut = error?.name === "AbortError";
     console.warn("Telegram send failed:", JSON.stringify({
-      type: error?.name === "AbortError" ? "timeout" : "network_error",
+      ...logContext,
+      type: timedOut ? "timeout" : "network_error",
+      error_name: String(error?.name || "Error").slice(0, 40),
       duration_ms: Date.now() - startedAt
     }));
-    return { ok: false, reason: error?.name === "AbortError" ? "timeout" : "send_failed" };
+    return { ok: false, reason: timedOut ? "timeout" : "send_failed" };
   }
 }
 
@@ -460,7 +483,7 @@ export default async function handler(req, res) {
       return res.status(200).json(aliceResponse(reply, false, appendHistory(oldHistory, text, reply)));
     }
 
-    const result = await sendTelegramMessage(telegramText);
+    const result = await sendTelegramMessage(telegramText, telegramCommand.type);
     let reply;
     if (result.ok) {
       reply = telegramCommand.type === "last_answer"
