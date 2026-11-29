@@ -3,8 +3,8 @@ const MAX_HISTORY_MESSAGES = 12;
 const MAX_HISTORY_MESSAGE_CHARS = 1000;
 const MAX_ALICE_TEXT = 1024;
 const TOTAL_RESPONSE_BUDGET_MS = 4200;
-const SERPER_TIMEOUT_MS = 1400;
-const GEMINI_TIMEOUT_MS = 2500;
+const SERPER_TIMEOUT_MS = 2000;
+const GEMINI_TIMEOUT_MS = 2100;
 
 const SYSTEM_PROMPT = [
   "Ты — умный и практичный голосовой помощник Яндекс Алисы. Твоя задача — давать точные, полезные и понятные ответы.",
@@ -299,7 +299,7 @@ async function searchWeb(query, timeoutMs) {
 
   // Keep the full webhook under Yandex's 4.5-second deadline. The first
   // attempt gets up to 1 second; a short bounded retry uses only the time left.
-  const searchDeadline = startedAt + Math.min(1600, timeoutMs);
+  const searchDeadline = startedAt + Math.min(2000, timeoutMs);
   let data = null;
   let lastFailure = "unknown_error";
   let attempts = 0;
@@ -307,7 +307,7 @@ async function searchWeb(query, timeoutMs) {
   for (let attempt = 1; attempt <= 2; attempt++) {
     const remaining = searchDeadline - Date.now();
     if (remaining < 150) break;
-    const attemptTimeout = Math.min(attempt === 1 ? 1000 : 520, remaining);
+    const attemptTimeout = Math.min(attempt === 1 ? 1450 : 500, remaining);
     attempts = attempt;
 
     try {
@@ -623,7 +623,7 @@ export default async function handler(req, res) {
       // For follow-up questions, include the previous searched topic in the query.
       const searchQuery = buildSearchQuery(requestText, oldHistory);
       // Reserve time for Gemini and the Telegram send when this is a send-answer request.
-      const reservedMs = sendGeneratedAnswerToTelegram ? 2800 : 2500;
+      const reservedMs = sendGeneratedAnswerToTelegram ? 2500 : 2200;
       if (process.env.SERPER_API_KEY) {
         searchContext = await searchWeb(searchQuery, Math.min(SERPER_TIMEOUT_MS, Math.max(0, remainingMs() - reservedMs)));
       } else {
