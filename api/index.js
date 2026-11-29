@@ -3,7 +3,7 @@ const MAX_HISTORY_MESSAGES = 12;
 const MAX_HISTORY_MESSAGE_CHARS = 1000;
 const MAX_ALICE_TEXT = 1024;
 const TOTAL_RESPONSE_BUDGET_MS = 4200;
-const SERPER_TIMEOUT_MS = 2000;
+const SERPER_TIMEOUT_MS = 2700;
 const GEMINI_TIMEOUT_MS = 2100;
 
 const SYSTEM_PROMPT = [
@@ -372,15 +372,16 @@ async function searchWeb(query, timeoutMs) {
 
   // Keep the full webhook under Yandex's 4.5-second deadline. The first
   // attempt gets up to 1 second; a short bounded retry uses only the time left.
-  const searchDeadline = startedAt + Math.min(2000, timeoutMs);
+  const searchDeadline = startedAt + Math.min(moldovanLegalQuery ? 2000 : 2600, timeoutMs);
   let data = null;
   let lastFailure = "unknown_error";
   let attempts = 0;
 
-  for (let attempt = 1; attempt <= 2; attempt++) {
+  const maxAttempts = /погод|прогноз погоды|\bweather\b|\bforecast\b/i.test(normalizedQuery) ? 1 : 2;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     const remaining = searchDeadline - Date.now();
     if (remaining < 150) break;
-    const attemptTimeout = Math.min(attempt === 1 ? 1450 : 500, remaining);
+    const attemptTimeout = Math.min(attempt === 1 ? (maxAttempts === 1 ? 2500 : 1450) : 500, remaining);
     attempts = attempt;
 
     try {
@@ -741,7 +742,7 @@ export default async function handler(req, res) {
       // For follow-up questions, include the previous searched topic in the query.
       const searchQuery = buildSearchQuery(requestText, oldHistory);
       // Reserve time for Gemini and the Telegram send when this is a send-answer request.
-      const reservedMs = sendGeneratedAnswerToTelegram ? 2500 : 2200;
+      const reservedMs = sendGeneratedAnswerToTelegram ? 2500 : isWeatherQuery(requestText) ? 1450 : 2200;
       if (process.env.SERPER_API_KEY) {
         searchContext = await searchWeb(searchQuery, Math.min(SERPER_TIMEOUT_MS, Math.max(0, remainingMs() - reservedMs)));
       } else {
