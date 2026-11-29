@@ -268,6 +268,39 @@ function appendHistory(history, userText, assistantText) {
   ].slice(-MAX_HISTORY_MESSAGES);
 }
 
+async function formatDictatedListWithGemini(value) {
+  const raw = String(value || "").trim();
+  if (!raw) return "";
+  const key = process.env.GEMINI_API_KEY;
+  if (!key) return formatTelegramList(raw);
+  const model = String(process.env.GEMINI_MODEL || DEFAULT_MODEL).trim();
+  if (!/^[A-Za-z0-9._-]+$/.test(model)) return formatTelegramList(raw);
+  try {
+    const { response, data, jsonError } = await fetchJson(
+      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-goog-api-key": key },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: "Ты преобразуешь распознанную голосом диктовку списка в список покупок или дел. Определи границы отдельных пунктов даже если в исходном тексте нет знаков препинания. Сохраняй все слова и смысл, ничего не добавляй и не удаляй. Каждый пункт выведи с новой строки. Не используй запятые между пунктами, нумерацию, маркеры, пояснения или вступление. Если фраза явно является одним пунктом, оставь её одной строкой." }] },
+          contents: [{ role: "user", parts: [{ text: raw }] }],
+          generationConfig: { temperature: 0.1, maxOutputTokens: 300 }
+        })
+      },
+      1600
+    );
+    const answer = (data?.candidates?.[0]?.content?.parts || []).map(part => typeof part.text === "string" ? part.text : "").join("").trim();
+    if (!response.ok || jsonError || !answer) {
+      console.warn("Dictated list formatting fallback used.");
+      return formatTelegramList(raw);
+    }
+    const lines = answer.split(String.fromCharCode(10)).map(line => line.replace(/^\\s*(?:[-•*]|\\d{1,2}[.)])\\s*/, "").trim()).filter(Boolean);
+    return lines.length ? lines.join(String.fromCharCode(10)) : formatTelegramList(raw);
+  } catch (error) {
+    console.warn("Dictated list formatting fallback used:", String(error?.message || "unknown").slice(0, 60));
+    return formatTelegramList(raw);
+  }
+}
 async function sendTelegramMessage(message, commandType = "unknown") {
   const token = process.env.TELEGRAM_BOT_TOKEN;
   const chatId = process.env.TELEGRAM_CHAT_ID;
@@ -968,7 +1001,7 @@ export default async function handler(req, res) {
       const reply = "Отправка списка отменена.";
       return res.status(200).json(aliceResponse(reply, false, appendHistory(oldHistory, text, reply), { telegram_list_pending: false }));
     }
-    const telegramText = formatTelegramList(text);
+    const telegramText = await formatDictatedListWithGemini(text);
     const result = await sendTelegramMessage(telegramText, "dictated_list");
     const reply = result.ok
       ? "Готово. Твой список отправлен в Telegram, каждый пункт отдельной строкой."
