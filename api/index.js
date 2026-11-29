@@ -96,14 +96,24 @@ function shouldSearch(text, history) {
 }
 
 function buildSearchQuery(text, history) {
-  if (isSearchIntent(text)) return text;
+  const previousMessages = safeHistory(history);
+  const previousMoldovanLegalTopic = [...previousMessages]
+    .reverse()
+    .find(item => item.role === "user" && isMoldovanLegalQuery(item.text));
 
-  const previousSearchTopic = [...safeHistory(history)]
+  // Preserve the country and legal domain across short follow-ups, even when
+  // the latest utterance itself no longer repeats "Moldova".
+  if (previousMoldovanLegalTopic && !/молдов|republica\\s+moldova|republic\\s+of\\s+moldova/i.test(text)) {
+    return `Republica Moldova legislație ${previousMoldovanLegalTopic.text} ${text}`.slice(0, 700);
+  }
+
+  if (isSearchIntent(text)) return text;
+  const previousSearchTopic = [...previousMessages]
     .reverse()
     .find(item => item.role === "user" && isSearchIntent(item.text));
 
   if (!previousSearchTopic) return text;
-  return `${previousSearchTopic.text} ${text}`.slice(0, 500);
+  return `${previousSearchTopic.text} ${text}`.slice(0, 700);
 }
 
 function safeHistory(history) {
@@ -253,9 +263,9 @@ async function fetchJson(url, options, timeoutMs) {
 }
 
 function isMoldovanLegalQuery(query) {
-  const value = String(query || "").toLowerCase();
-  const mentionsMoldova = /молдов|republica\\s+moldova|republic\\s+of\\s+moldova/i.test(value);
-  const mentionsLaw = /закон|законопроект|кодекс|нормативн|законодательств|правов|реформ|постановлен|регулирован|legislativ|proiecte?\\s+de\\s+lege|legi?\\s+adoptate|modificări|modificari|acte\\s+normative/i.test(value);
+  const value = String(query || "").toLowerCase().normalize("NFC");
+  const mentionsMoldova = /молдов|republica\s+moldova|republic\s+of\s+moldova|moldova/i.test(value);
+  const mentionsLaw = /закон|законопроект|кодекс|нормативн|законодательств|правов|реформ|постановлен|регулирован|legislativ|proiecte?\s+de\s+lege|legi?\s+adoptate|modific(?:ări|ari)|acte\s+normative|proiect(?:ul)?\s+legii|legea/i.test(value);
   return mentionsMoldova && mentionsLaw;
 }
 
@@ -276,16 +286,17 @@ async function searchWeb(query, timeoutMs) {
           : undefined;
 
     const moldovanLegalQuery = isMoldovanLegalQuery(normalizedQuery);
-    // Moldovan legal material is predominantly published in Romanian. Search in that language
-    // and explicitly include the country's legal terminology, while retaining the user's question.
+    // For Moldovan law, constrain retrieval to local official publishers. This avoids
+    // mixing Russian tax/legal material into a Moldovan answer even if Google ranks it highly.
+    const officialMoldovanSites = "site:legis.md OR site:parlament.md OR site:gov.md OR site:justice.gov.md OR site:monitoruloficial.gov.md";
     const effectiveQuery = moldovanLegalQuery
-      ? `${normalizedQuery} Republica Moldova 2026 modificări legislative legi adoptate proiecte de lege`.slice(0, 700)
+      ? `Republica Moldova ${normalizedQuery} modificări legislative legi adoptate proiecte de lege 2026 (${officialMoldovanSites})`.slice(0, 900)
       : normalizedQuery;
     const searchBody = {
       q: effectiveQuery,
-      gl: /молдов|республика молдова|кишинев|кишинёв|republica\\s+moldova/i.test(normalizedQuery) ? "md" : "ru",
+      gl: /молдов|республика молдова|кишинев|кишинёв|republica\s+moldova|moldova/i.test(normalizedQuery) ? "md" : "ru",
       hl: moldovanLegalQuery ? "ro" : "ru",
-      num: 6,
+      num: 10,
       ...(timeFilter ? { tbs: timeFilter } : {})
     };
 
@@ -335,8 +346,9 @@ async function searchWeb(query, timeoutMs) {
         continue;
       }
       if (!/^https?:$/.test(new URL(link).protocol) || seenDomains.has(domain)) continue;
-      // Never pass Russian or other foreign-jurisdiction pages as evidence for Moldovan law.
-      // Official Moldovan institutions and other .md publishers remain eligible.
+      // For Moldovan legal questions, only accept Moldovan country-code domains.
+      // The query itself prioritizes official legal and government portals; .md media may
+      // provide context, but foreign domains are never passed to Gemini as legal evidence.
       if (moldovanLegalQuery && !domain.toLowerCase().endsWith(".md")) continue;
       seenDomains.add(domain);
 
