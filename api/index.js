@@ -77,7 +77,7 @@ async function fetchChannelMessages() {
 }
 function channelCommand(t) {
   const v = String(t || "").toLowerCase().replace(/ё/g, "е").trim();
-  const numbered = v.match(/(?:прочита(?:й|ть)?|зачита(?:й|ть)?|озвуч(?:ь|ить)?|слушать)\\s+(?:сообщение\\s+)?(\\d{1,2})|(?:сообщение\\s+)(\\d{1,2})/i);
+  const numbered = v.match(/(?:прочита(?:й|ть)?|зачита(?:й|ть)?|озвуч(?:ь|ить)?|слушать)\s+(?:сообщение\s+)?(\d{1,2})|(?:сообщение\s+)(\d{1,2})/i);
   if (numbered) {
     const n = Number(numbered[1] || numbered[2]);
     if (n >= 1 && n <= CHANNEL_MAX_MESSAGES) return { type: "single", number: n };
