@@ -4,7 +4,7 @@ const MAX_HISTORY_MESSAGE_CHARS = 1000;
 const MAX_ALICE_TEXT = 1024;
 const TOTAL_RESPONSE_BUDGET_MS = 4200;
 const SERPER_TIMEOUT_MS = 1400;
-const GEMINI_TIMEOUT_MS = 2800;
+const GEMINI_TIMEOUT_MS = 2500;
 
 const SYSTEM_PROMPT = [
   "Ты — умный и практичный голосовой помощник Яндекс Алисы. Твоя задача — давать точные, полезные и понятные ответы.",
@@ -274,118 +274,152 @@ async function searchWeb(query, timeoutMs) {
   if (!key || timeoutMs < 150) return "";
 
   const startedAt = Date.now();
-  try {
-    const normalizedQuery = String(query || "").trim();
-    const lowerQuery = normalizedQuery.toLowerCase();
-    const timeFilter = /сегодня|за последн(ие|юю) 24 часа|за сутки/.test(lowerQuery)
-      ? "qdr:d"
-      : /за последн(юю) неделю|за неделю|на этой неделе/.test(lowerQuery)
-        ? "qdr:w"
-        : /за последн(ий) месяц|за месяц/.test(lowerQuery)
-          ? "qdr:m"
-          : undefined;
+  const normalizedQuery = String(query || "").trim();
+  const lowerQuery = normalizedQuery.toLowerCase();
+  const timeFilter = /сегодня|за последн(ие|юю) 24 часа|за сутки/.test(lowerQuery)
+    ? "qdr:d"
+    : /за последн(юю) неделю|за неделю|на этой неделе/.test(lowerQuery)
+      ? "qdr:w"
+      : /за последн(ий) месяц|за месяц/.test(lowerQuery)
+        ? "qdr:m"
+        : undefined;
 
-    const moldovanLegalQuery = isMoldovanLegalQuery(normalizedQuery);
-    // For Moldovan law, constrain retrieval to local official publishers. This avoids
-    // mixing Russian tax/legal material into a Moldovan answer even if Google ranks it highly.
-    const officialMoldovanSites = "site:legis.md OR site:parlament.md OR site:gov.md OR site:justice.gov.md OR site:monitoruloficial.gov.md";
-    const effectiveQuery = moldovanLegalQuery
-      ? `Republica Moldova ${normalizedQuery} modificări legislative legi adoptate proiecte de lege 2026 (${officialMoldovanSites})`.slice(0, 900)
-      : normalizedQuery;
-    const searchBody = {
-      q: effectiveQuery,
-      gl: /молдов|республика молдова|кишинев|кишинёв|republica\s+moldova|moldova/i.test(normalizedQuery) ? "md" : "ru",
-      hl: moldovanLegalQuery ? "ro" : "ru",
-      num: 10,
-      ...(timeFilter ? { tbs: timeFilter } : {})
-    };
+  const moldovanLegalQuery = isMoldovanLegalQuery(normalizedQuery);
+  const officialMoldovanSites = "site:legis.md OR site:parlament.md OR site:gov.md OR site:justice.gov.md OR site:monitoruloficial.gov.md";
+  const effectiveQuery = moldovanLegalQuery
+    ? `Republica Moldova ${normalizedQuery} modificări legislative legi adoptate proiecte de lege 2026 (${officialMoldovanSites})`.slice(0, 900)
+    : normalizedQuery;
+  const searchBody = {
+    q: effectiveQuery,
+    gl: /молдов|республика молдова|кишинев|кишинёв|republica\\s+moldova|moldova/i.test(normalizedQuery) ? "md" : "ru",
+    hl: moldovanLegalQuery ? "ro" : "ru",
+    num: 10,
+    ...(timeFilter ? { tbs: timeFilter } : {})
+  };
 
-    const { response, data, jsonError } = await fetchJson(
-      "https://google.serper.dev/search",
-      {
-        method: "POST",
-        headers: {
-          "X-API-KEY": key,
-          "Content-Type": "application/json"
+  // Keep the full webhook under Yandex's 4.5-second deadline. The first
+  // attempt gets up to 1 second; a short bounded retry uses only the time left.
+  const searchDeadline = startedAt + Math.min(1600, timeoutMs);
+  let data = null;
+  let lastFailure = "unknown_error";
+  let attempts = 0;
+
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const remaining = searchDeadline - Date.now();
+    if (remaining < 150) break;
+    const attemptTimeout = Math.min(attempt === 1 ? 1000 : 520, remaining);
+    attempts = attempt;
+
+    try {
+      const result = await fetchJson(
+        "https://google.serper.dev/search",
+        {
+          method: "POST",
+          headers: {
+            "X-API-KEY": key,
+            "Content-Type": "application/json"
+          },
+          body: JSON.stringify(searchBody)
         },
-        body: JSON.stringify(searchBody)
-      },
-      Math.min(SERPER_TIMEOUT_MS, timeoutMs)
-    );
-
-    if (!response.ok) {
-      console.warn("Serper request failed:", JSON.stringify({
-        type: "http_error",
-        status: response.status,
-        duration_ms: Date.now() - startedAt
-      }));
-      return "";
-    }
-    if (jsonError || !data || typeof data !== "object") {
-      console.warn("Serper request failed:", JSON.stringify({
-        type: "invalid_json",
-        duration_ms: Date.now() - startedAt
-      }));
-      return "";
-    }
-
-    // Prefer results from different domains so Gemini can compare independent publishers.
-    const seenDomains = new Set();
-    const items = [];
-    for (const result of (Array.isArray(data.organic) ? data.organic : [])) {
-      if (items.length >= 5) break;
-      const title = String(result.title || "").trim().slice(0, 180);
-      const snippet = String(result.snippet || "").trim().slice(0, 420);
-      const link = String(result.link || "").trim().slice(0, 240);
-      if (!title || !snippet || !link) continue;
-
-      let domain = "";
-      try {
-        domain = new URL(link).hostname.replace(/^www\./i, "");
-      } catch {
-        continue;
-      }
-      if (!/^https?:$/.test(new URL(link).protocol) || seenDomains.has(domain)) continue;
-      // For Moldovan legal questions, only accept Moldovan country-code domains.
-      // The query itself prioritizes official legal and government portals; .md media may
-      // provide context, but foreign domains are never passed to Gemini as legal evidence.
-      if (moldovanLegalQuery && !domain.toLowerCase().endsWith(".md")) continue;
-      seenDomains.add(domain);
-
-      const date = String(result.date || "").trim().slice(0, 60);
-      const position = Number.isFinite(Number(result.position)) ? Number(result.position) : items.length + 1;
-      items.push(
-        `Источник ${items.length + 1} (позиция ${position}; сайт: ${domain}${date ? `; дата: ${date}` : ""}): ${title}. ${snippet} Ссылка: ${link}`
+        attemptTimeout
       );
+
+      if (!result.response.ok) {
+        lastFailure = `http_${result.response.status}`;
+        console.warn("Serper attempt failed:", JSON.stringify({
+          attempt,
+          type: "http_error",
+          status: result.response.status,
+          duration_ms: Date.now() - startedAt
+        }));
+        if (result.response.status < 500 || attempt === 2) return "";
+      } else if (result.jsonError || !result.data || typeof result.data !== "object") {
+        lastFailure = "invalid_json";
+        console.warn("Serper attempt failed:", JSON.stringify({
+          attempt,
+          type: "invalid_json",
+          duration_ms: Date.now() - startedAt
+        }));
+        if (attempt === 2) return "";
+      } else {
+        data = result.data;
+        break;
+      }
+    } catch (error) {
+      const timedOut = error?.name === "AbortError";
+      lastFailure = timedOut ? "timeout" : "network_error";
+      console.warn("Serper attempt failed:", JSON.stringify({
+        attempt,
+        type: lastFailure,
+        error_name: String(error?.name || "Error").slice(0, 40),
+        duration_ms: Date.now() - startedAt
+      }));
+      if (attempt === 2) break;
     }
 
-    const answerBox = data.answerBox?.answer || data.answerBox?.snippet;
-    if (answerBox) {
-      items.unshift(`Быстрый ответ Google (проверь его по независимым источникам): ${String(answerBox).slice(0, 300)}`);
+    if (attempt === 1) {
+      const pauseMs = Math.min(80, Math.max(0, searchDeadline - Date.now() - 150));
+      if (pauseMs > 0) await new Promise(resolve => setTimeout(resolve, pauseMs));
     }
+  }
 
-    const sourceCount = items.filter(item => item.startsWith("Источник ")).length;
-    if (sourceCount < 2) {
-      console.warn("Serper returned fewer than two distinct usable sources.");
-    }
-    console.info("Serper search completed:", JSON.stringify({
-      type: "success",
-      source_count: sourceCount,
-      source_domains: [...seenDomains].slice(0, 5),
-      moldovan_legal_query: moldovanLegalQuery,
-      answer_box: Boolean(answerBox),
-      duration_ms: Date.now() - startedAt
-    }));
-    return items.length ? items.join("\n") : "";
-  } catch (error) {
-    const timedOut = error?.name === "AbortError";
-    console.warn("Serper request failed:", JSON.stringify({
-      type: timedOut ? "timeout" : "network_error",
-      error_name: String(error?.name || "Error").slice(0, 40),
+  if (!data) {
+    console.warn("Serper search exhausted:", JSON.stringify({
+      attempts,
+      reason: lastFailure,
       duration_ms: Date.now() - startedAt
     }));
     return "";
   }
+
+  const seenDomains = new Set();
+  const items = [];
+  for (const result of (Array.isArray(data.organic) ? data.organic : [])) {
+    if (items.length >= 5) break;
+    const title = String(result.title || "").trim().slice(0, 180);
+    const snippet = String(result.snippet || "").trim().slice(0, 420);
+    const link = String(result.link || "").trim().slice(0, 240);
+    if (!title || !snippet || !link) continue;
+
+    let domain = "";
+    let protocol = "";
+    try {
+      const parsedUrl = new URL(link);
+      domain = parsedUrl.hostname.replace(/^www\\./i, "");
+      protocol = parsedUrl.protocol;
+    } catch {
+      continue;
+    }
+    if (!/^https?:$/.test(protocol) || seenDomains.has(domain)) continue;
+    if (moldovanLegalQuery && !domain.toLowerCase().endsWith(".md")) continue;
+    seenDomains.add(domain);
+
+    const date = String(result.date || "").trim().slice(0, 60);
+    const position = Number.isFinite(Number(result.position)) ? Number(result.position) : items.length + 1;
+    items.push(
+      `Источник ${items.length + 1} (позиция ${position}; сайт: ${domain}${date ? `; дата: ${date}` : ""}): ${title}. ${snippet} Ссылка: ${link}`
+    );
+  }
+
+  const answerBox = data.answerBox?.answer || data.answerBox?.snippet;
+  if (answerBox) {
+    items.unshift(`Быстрый ответ Google (проверь его по независимым источникам): ${String(answerBox).slice(0, 300)}`);
+  }
+
+  const sourceCount = items.filter(item => item.startsWith("Источник ")).length;
+  if (sourceCount < 2) {
+    console.warn("Serper returned fewer than two distinct usable sources.");
+  }
+  console.info("Serper search completed:", JSON.stringify({
+    type: "success",
+    attempts,
+    source_count: sourceCount,
+    source_domains: [...seenDomains].slice(0, 5),
+    moldovan_legal_query: moldovanLegalQuery,
+    answer_box: Boolean(answerBox),
+    duration_ms: Date.now() - startedAt
+  }));
+  return items.length ? items.join("\\n") : "";
 }
 
 async function askGemini(text, history, searchContext, timeoutMs) {
@@ -589,7 +623,7 @@ export default async function handler(req, res) {
       // For follow-up questions, include the previous searched topic in the query.
       const searchQuery = buildSearchQuery(requestText, oldHistory);
       // Reserve time for Gemini and the Telegram send when this is a send-answer request.
-      const reservedMs = sendGeneratedAnswerToTelegram ? 3100 : 2800;
+      const reservedMs = sendGeneratedAnswerToTelegram ? 2800 : 2500;
       if (process.env.SERPER_API_KEY) {
         searchContext = await searchWeb(searchQuery, Math.min(SERPER_TIMEOUT_MS, Math.max(0, remainingMs() - reservedMs)));
       } else {
