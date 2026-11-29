@@ -111,8 +111,14 @@ async function fetchJson(url, options, timeoutMs) {
   const timer = setTimeout(() => controller.abort(), Math.max(100, timeoutMs));
   try {
     const response = await fetch(url, { ...options, signal: controller.signal });
-    const data = await response.json().catch(() => ({}));
-    return { response, data };
+    let data = null;
+    let jsonError = false;
+    try {
+      data = await response.json();
+    } catch {
+      jsonError = true;
+    }
+    return { response, data, jsonError };
   } finally {
     clearTimeout(timer);
   }
@@ -122,6 +128,7 @@ async function searchWeb(query, timeoutMs) {
   const key = process.env.SERPER_API_KEY;
   if (!key || timeoutMs < 150) return "";
 
+  const startedAt = Date.now();
   try {
     const normalizedQuery = String(query || "").trim();
     const lowerQuery = normalizedQuery.toLowerCase();
@@ -141,7 +148,7 @@ async function searchWeb(query, timeoutMs) {
       ...(timeFilter ? { tbs: timeFilter } : {})
     };
 
-    const { response, data } = await fetchJson(
+    const { response, data, jsonError } = await fetchJson(
       "https://google.serper.dev/search",
       {
         method: "POST",
@@ -155,7 +162,18 @@ async function searchWeb(query, timeoutMs) {
     );
 
     if (!response.ok) {
-      console.warn("Serper request failed with HTTP", response.status);
+      console.warn("Serper request failed:", JSON.stringify({
+        type: "http_error",
+        status: response.status,
+        duration_ms: Date.now() - startedAt
+      }));
+      return "";
+    }
+    if (jsonError || !data || typeof data !== "object") {
+      console.warn("Serper request failed:", JSON.stringify({
+        type: "invalid_json",
+        duration_ms: Date.now() - startedAt
+      }));
       return "";
     }
 
@@ -190,12 +208,24 @@ async function searchWeb(query, timeoutMs) {
       items.unshift(`Быстрый ответ Google (проверь его по независимым источникам): ${String(answerBox).slice(0, 300)}`);
     }
 
-    if (items.length < 2) {
+    const sourceCount = items.filter(item => item.startsWith("Источник ")).length;
+    if (sourceCount < 2) {
       console.warn("Serper returned fewer than two distinct usable sources.");
     }
+    console.info("Serper search completed:", JSON.stringify({
+      type: "success",
+      source_count: sourceCount,
+      answer_box: Boolean(answerBox),
+      duration_ms: Date.now() - startedAt
+    }));
     return items.length ? items.join("\n") : "";
   } catch (error) {
-    console.warn("Serper request did not finish in time; continuing without search.");
+    const timedOut = error?.name === "AbortError";
+    console.warn("Serper request failed:", JSON.stringify({
+      type: timedOut ? "timeout" : "network_error",
+      error_name: String(error?.name || "Error").slice(0, 40),
+      duration_ms: Date.now() - startedAt
+    }));
     return "";
   }
 }
@@ -233,7 +263,7 @@ ${searchContext}
     : text;
   contents.push({ role: "user", parts: [{ text: prompt }] });
 
-  const { response, data } = await fetchJson(
+  const { response, data, jsonError } = await fetchJson(
     `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
     {
       method: "POST",
@@ -255,10 +285,16 @@ ${searchContext}
 
   if (!response.ok) {
     const status = Number(response.status);
-    console.error("Gemini request failed with HTTP", status);
+    console.error("Gemini request failed:", JSON.stringify({ type: "http_error", status }));
+
     if (status === 401 || status === 403) throw new Error("GEMINI_KEY_REJECTED");
     if (status === 429) throw new Error("GEMINI_QUOTA");
     throw new Error("GEMINI_REQUEST_FAILED");
+  }
+
+  if (jsonError || !data || typeof data !== "object") {
+    console.error("Gemini returned an invalid JSON response.");
+    throw new Error("GEMINI_INVALID_RESPONSE");
   }
 
   const candidate = data?.candidates?.[0];
@@ -287,6 +323,8 @@ function errorForUser(error) {
       return "Сейчас превышен лимит запросов к Gemini. Попробуйте немного позже.";
     case "GEMINI_BLOCKED":
       return "Я не смогла обработать этот запрос. Попробуйте спросить иначе.";
+    case "GEMINI_INVALID_RESPONSE":
+      return "Сервис нейросети вернул некорректный ответ. Попробуйте ещё раз позже.";
     case "TIME_BUDGET_EXHAUSTED":
     case "AbortError":
       return "Не успела подготовить ответ. Попробуйте задать вопрос ещё раз, чуть короче.";
@@ -349,10 +387,19 @@ export default async function handler(req, res) {
       { role: "model", text: answer.slice(0, MAX_HISTORY_MESSAGE_CHARS) }
     ].slice(-MAX_HISTORY_MESSAGES);
 
+    console.info("Alice request completed:", JSON.stringify({
+      type: "success",
+      search_used: Boolean(searchContext),
+      duration_ms: Date.now() - startedAt
+    }));
     return res.status(200).json(aliceResponse(answer, false, history));
   } catch (error) {
     const safeError = error?.message === "AbortError" ? "TIME_BUDGET_EXHAUSTED" : error;
-    console.warn("Alice webhook returned a fallback response:", safeError?.message || "unknown error");
+    console.warn("Alice request returned a fallback response:", JSON.stringify({
+      type: "fallback",
+      reason: String(safeError?.message || "unknown_error").slice(0, 60),
+      duration_ms: Date.now() - startedAt
+    }));
     return res.status(200).json(aliceResponse(errorForUser(safeError), false, oldHistory));
   }
 }
