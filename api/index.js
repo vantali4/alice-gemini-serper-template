@@ -109,12 +109,12 @@ function safeHistory(history) {
 function parseTelegramCommand(text) {
   const value = String(text || "").trim();
 
-  if (/^(?:отправь|перешли|пришли|повтори)\\s+(?:мне\\s+)?(?:последний|предыдущий)\\s+(?:ответ|ответ\\s+алисы)(?:\\s+в\\s+(?:телеграм|telegram))?[.!? ]*$/i.test(value) ||
-      /^(?:отправь|перешли|пришли)\\s+(?:в\\s+)?(?:телеграм|telegram)\\s+(?:последний|предыдущий)\\s+ответ[.!? ]*$/i.test(value)) {
+  if (/^(?:отправь|перешли|пришли|повтори)\s+(?:мне\s+)?(?:последний|предыдущий)\s+(?:ответ|ответ\s+алисы)(?:\s+в\s+(?:телеграм|telegram))?[.!? ]*$/i.test(value) ||
+      /^(?:отправь|перешли|пришли)\s+(?:в\s+)?(?:телеграм|telegram)\s+(?:последний|предыдущий)\s+ответ[.!? ]*$/i.test(value)) {
     return { type: "last_answer" };
   }
 
-  const match = value.match(/^(?:отправь|напиши|передай|перешли|пришли)\\s+(?:сообщение\\s+)?(?:в\\s+)?(?:телеграм|telegram)(?:\\s*[:;,—-]\\s*|\\s+)([\\s\\S]+)$/i);
+  const match = value.match(/^(?:отправь|напиши|передай|перешли|пришли)\s+(?:сообщение\s+)?(?:в\s+)?(?:телеграм|telegram)(?:\s*[:;,—-]\s*|\s+)([\s\S]+)$/i);
   if (match) {
     const message = match[1].trim().replace(/^["«](.*)["»]$/s, "$1").trim();
     return message ? { type: "message", text: message } : { type: "missing_message" };
