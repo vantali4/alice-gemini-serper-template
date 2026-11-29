@@ -68,7 +68,7 @@ function fitAliceText(value) {
 }
 
 function isSearchIntent(text) {
-  return /\b(latest|today|current|news|weather|price|exchange rate|recent|search|look up)\b|сегодня|сейчас|последн|новост|погод|курс валют|найди|поищи|актуальн|сколько стоит|свежие данные|текущ(ая|ий|ие)|на данный момент|последние обновления|что нового|что насч[её]т|новые функции|обновил|обновила|выпустил|выпустила|релиз|объявил|объявила|запустил|запустила|стоимость|цена|котировки|за последн(ие|юю) (24 часа|неделю|месяц)/i.test(text);
+  return /\b(latest|today|current|news|weather|price|exchange rate|recent|search|look up)\b|сегодня|сейчас|последн|недавно|за последнее время|в последнее время|за последние (дни|недели|месяцы|годы)|в этом году|новост|погод|курс валют|найди|поищи|актуальн|сколько стоит|свежие данные|текущ(ая|ий|ие)|на данный момент|последние обновления|что нового|что насч[её]т|новые функции|обновил|обновила|выпустил|выпустила|релиз|объявил|объявила|запустил|запустила|стоимость|цена|котировки|законодательств|изменени.{0,30}(?:закон|кодекс|правил)|(?:закон|кодекс|правил).{0,30}изменени|за последн(ие|юю) (24 часа|неделю|месяц)/i.test(text);
 }
 
 function isSearchFollowUp(text) {
@@ -262,7 +262,8 @@ async function searchWeb(query, timeoutMs) {
 
     const searchBody = {
       q: normalizedQuery,
-      gl: "ru",
+      // Use Moldova as Google's geographic context for Moldovan legal and local queries.
+      gl: /молдов|республика молдова|кишинев|кишинёв/i.test(normalizedQuery) ? "md" : "ru",
       hl: "ru",
       num: 6,
       ...(timeFilter ? { tbs: timeFilter } : {})
@@ -537,14 +538,20 @@ export default async function handler(req, res) {
   try {
     let searchContext = "";
     const searchNeeded = shouldSearch(requestText, oldHistory);
-    if (searchNeeded && process.env.SERPER_API_KEY) {
+    if (searchNeeded) {
       // For follow-up questions, include the previous searched topic in the query.
       const searchQuery = buildSearchQuery(requestText, oldHistory);
       // Reserve time for Gemini and the Telegram send when this is a send-answer request.
       const reservedMs = sendGeneratedAnswerToTelegram ? 3100 : 2800;
-      searchContext = await searchWeb(searchQuery, Math.min(SERPER_TIMEOUT_MS, Math.max(0, remainingMs() - reservedMs)));
+      if (process.env.SERPER_API_KEY) {
+        searchContext = await searchWeb(searchQuery, Math.min(SERPER_TIMEOUT_MS, Math.max(0, remainingMs() - reservedMs)));
+      } else {
+        console.warn("Search intent detected, but SERPER_API_KEY is not configured.");
+      }
       if (!searchContext) {
-        console.warn("Search intent detected, but no search results were available.");
+        console.warn("Search-required request stopped: no verified search results; Gemini fallback disabled.");
+        const reply = "Сейчас не удалось получить результаты интернет-поиска. Я не буду отвечать по памяти на вопрос, требующий актуальных данных. Попробуй повторить запрос немного позже.";
+        return res.status(200).json(aliceResponse(reply, false, appendHistory(oldHistory, text, reply)));
       }
     }
 
