@@ -133,7 +133,7 @@ function parseTelegramCommand(text) {
     return { type: "answer_request", prompt: answerRequest[1].trim().replace(/[.!?]+$/, "") };
   }
 
-  const match = value.match(/^(?:отправь|отправить|напиши|передай|перешли|переслать|пришли|скинь|перекинь)\s+(?:(?:мне|сообщение)\s+)?(?:сообщение\s+)?(?:в\s+)?(?:телеграм(?:е|у)?|telegram)(?:\s*[:;,—-]\s*|\s+)([\s\\S]+)$/i);
+  const match = value.match(/^(?:отправь|отправить|напиши|передай|перешли|переслать|пришли|скинь|перекинь)\s+(?:(?:мне|сообщение)\s+)?(?:сообщение\s+)?(?:в\s+)?(?:телеграм(?:е|у)?|telegram)(?:\s*[:;,—-]\s*|\s+)([\s\S]+)$/i);
   if (match) {
     const message = match[1].trim().replace(/^["«](.*)["»]$/s, "$1").trim();
     if (lastAnswer.test(message)) return { type: "last_answer" };
