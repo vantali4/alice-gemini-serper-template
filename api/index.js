@@ -47,8 +47,34 @@ const SYSTEM_PROMPT = [
 const CHANNEL_URL = "https://t.me/s/RVvoenkor";
 const CHANNEL_MAX_MESSAGES = 20;
 const CHANNEL_READ_BATCH = 4;
-function stripChannelHtml(v) { return String(v||"").replace(/<br\s*\\/?\s*>/gi," ").replace(/<[^>]+>/g," ").replace(/&nbsp;/g," ").replace(/&amp;/g,"&").replace(/&quot;/g,'"').replace(/&#39;/g,"'").replace(/&lt;/g,"<").replace(/&gt;/g,">").replace(/\s+/g," ").trim(); }
-async function fetchChannelMessages() { const ctl=new AbortController(); const t=setTimeout(()=>ctl.abort(),1500); try { const r=await fetch(CHANNEL_URL,{signal:ctl.signal,headers:{"User-Agent":"Mozilla/5.0"}}); if(!r.ok)return []; const h=await r.text(); const blocks=h.match(/<div class="tgme_widget_message_text[^"]*"[^>]*>[\s\S]*?<\\/div>/gi)||[]; return blocks.map(stripChannelHtml).filter(Boolean).slice(-CHANNEL_MAX_MESSAGES); } catch { return []; } finally {clearTimeout(t);} }
+function stripChannelHtml(v) {
+  return String(v || "")
+    .replace(/<br\\s*\\/?\\s*>/gi, " ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/g, " ")
+    .replace(/&amp;/g, "&")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/\\s+/g, " ")
+    .trim();
+}
+async function fetchChannelMessages() {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 1500);
+  try {
+    const r = await fetch(CHANNEL_URL, { signal: ctl.signal, headers: { "User-Agent": "Mozilla/5.0" } });
+    if (!r.ok) return [];
+    const html = await r.text();
+    const blocks = html.match(/<div class="tgme_widget_message_text[^"]*"[^>]*>[\\s\\S]*?<\\/div>/gi) || [];
+    return blocks.map(stripChannelHtml).filter(Boolean).slice(-CHANNEL_MAX_MESSAGES);
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
 function channelCommand(t) { const v=String(t||"").toLowerCase().replace(/ё/g,"е"); if(/продолжи|дальше/.test(v))return "continue"; if(/кратк|перескаж|обзор|сводк/.test(v))return "summary"; if(/прочита|зачитай|последн.{0,20}20/.test(v))return "read"; return null; }
 function aliceResponse(text, endSession = false, history = [], extraState = {}) {
   return {
