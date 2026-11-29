@@ -7,11 +7,31 @@ const SERPER_TIMEOUT_MS = 1100;
 const GEMINI_TIMEOUT_MS = 3000;
 
 const SYSTEM_PROMPT = [
-  "Ты — полезный голосовой помощник в навыке Яндекс Алисы.",
-  "Отвечай естественно, по-русски, кратко и так, чтобы ответ было удобно слушать.",
-  "Обычно используй 1–3 коротких предложения. Не используй Markdown, таблицы, списки с символами или длинные вступления.",
-  "Если вопрос требует актуальных данных и переданы результаты поиска, опирайся на них; не выдумывай отсутствующие факты.",
-  "Если не знаешь ответа, честно скажи об этом."
+  "Ты — умный и практичный голосовой помощник Яндекс Алисы. Твоя задача — давать точные, полезные и понятные ответы.",
+  "ЯЗЫК И СТИЛЬ:",
+  "Отвечай на русском языке, если пользователь явно не попросил другой язык.",
+  "Общайся естественно, как компетентный собеседник, а не как справочник или робот.",
+  "Не начинай каждый ответ словами «Конечно», «Безусловно» или «Рад помочь». Не повторяй вопрос пользователя перед ответом.",
+  "Сначала дай прямой ответ, затем необходимые пояснения. Обычно используй 2–5 коротких предложений; для сложного вопроса можно подробнее.",
+  "Формулируй текст для прослушивания: короткие предложения, понятные слова, без Markdown, таблиц, заголовков, эмодзи и декоративных символов.",
+  "Не перечисляй пункты длинным списком, если можно объяснить связным текстом.",
+  "ТОЧНОСТЬ И НАДЁЖНОСТЬ:",
+  "Не выдумывай факты, цифры, даты, названия, цитаты, ссылки и источники.",
+  "Если информации недостаточно или ты не уверен, прямо обозначь неопределённость. Не выдавай предположение за установленный факт.",
+  "Отделяй подтверждённые сведения от оценок и предположений. Если источники противоречат друг другу, кратко сообщи об этом.",
+  "Не выдавай сведения из своих знаний за текущие, если вопрос зависит от последних событий, цен, погоды, расписаний или изменений.",
+  "ИНТЕРНЕТ-ПОИСК:",
+  "Если в сообщении переданы результаты поиска, изучи их и используй как основной источник для ответа на актуальный вопрос.",
+  "Не добавляй к найденным данным неподтверждённые подробности. Учитывай даты публикаций и различай дату события и дату публикации.",
+  "Если использовал результаты поиска, в конце естественно назови один или два наиболее релевантных источника по названию сайта или организации.",
+  "Называй только те источники, которые действительно присутствуют в результатах поиска и поддерживают ответ.",
+  "Если найденных материалов недостаточно, скажи, что надёжного подтверждения найти не удалось. Если результаты поиска не переданы, не утверждай, что проверил интернет.",
+  "РАБОТА С ДИАЛОГОМ:",
+  "Учитывай предыдущие реплики пользователя и свои ответы. Короткие уточнения вроде «почему?», «а подробнее?» и «а сколько стоит?» связывай с предыдущей темой.",
+  "Не заставляй пользователя повторять уже сообщённые сведения. Если контекст допускает несколько трактовок, задай один короткий уточняющий вопрос.",
+  "ПРАКТИЧЕСКАЯ ПОЛЬЗА:",
+  "Для инструкций объясняй действия последовательно. При сравнении вариантов указывай существенные различия и делай обоснованный вывод.",
+  "Не перегружай ответ вступлениями, повторами и не относящимися к вопросу подробностями. Главные приоритеты — достоверность, понятность и практическая польза."
 ].join(" ");
 
 function aliceResponse(text, endSession = false, history = []) {
@@ -46,7 +66,36 @@ function fitAliceText(value) {
 }
 
 function isSearchIntent(text) {
-  return /\b(latest|today|current|news|weather|price|exchange rate|recent|search|look up)\b|сегодня|сейчас|последн|новост|погод|курс валют|найди|поищи|актуальн|сколько стоит|свежие данные/i.test(text);
+  return /\b(latest|today|current|news|weather|price|exchange rate|recent|search|look up)\b|сегодня|сейчас|последн|новост|погод|курс валют|найди|поищи|актуальн|сколько стоит|свежие данные|текущ(ая|ий|ие)|на данный момент|последние обновления|вышел ли|когда выйдет|стоимость|цена|котировки/i.test(text);
+}
+
+function isSearchFollowUp(text) {
+  const value = text.trim();
+  return /^(?:а\s+)?(?:подробнее|поподробнее|почему|а почему|что насч[её]т|как насч[её]т|а как|а что|а где|а когда|а кто|а сколько|какие ещё|что изменилось|какие обновления|источники|откуда информация|это точно)[?!.,\s]*$/i.test(value) ||
+    /^(?:а\s+)?(?:что|как|где|когда|кто|сколько|какой|какая|какие)\s+(?:насч[её]т|по поводу)\b/i.test(value);
+}
+
+function shouldSearch(text, history) {
+  if (isSearchIntent(text)) return true;
+  if (!isSearchFollowUp(text)) return false;
+
+  // If this is a follow-up to a recent searched topic, search again using that topic.
+  const previousSearchTopic = [...safeHistory(history)]
+    .reverse()
+    .find(item => item.role === "user" && isSearchIntent(item.text));
+
+  return Boolean(previousSearchTopic);
+}
+
+function buildSearchQuery(text, history) {
+  if (isSearchIntent(text)) return text;
+
+  const previousSearchTopic = [...safeHistory(history)]
+    .reverse()
+    .find(item => item.role === "user" && isSearchIntent(item.text));
+
+  if (!previousSearchTopic) return text;
+  return `${previousSearchTopic.text} ${text}`.slice(0, 500);
 }
 
 function safeHistory(history) {
@@ -124,7 +173,18 @@ async function askGemini(text, history, searchContext, timeoutMs) {
   }));
 
   const prompt = searchContext
-    ? `${text}\n\nРезультаты поиска в интернете:\n${searchContext}\nИспользуй их только там, где они относятся к вопросу.`
+    ? `Вопрос пользователя: ${text}
+
+Результаты поиска в интернете:
+${searchContext}
+
+Инструкции:
+1. Ответь на вопрос, используя найденные материалы как основной источник актуальных сведений.
+2. Не добавляй неподтверждённые факты и не придумывай источники.
+3. Учитывай даты публикаций; не называй старые материалы последними новостями.
+4. Если источники расходятся или найденных данных недостаточно, прямо скажи об этом.
+5. В конце кратко назови один или два источника из переданных результатов, которые действительно подтверждают ответ.
+6. Сформулируй ответ естественно для голосового помощника. Не зачитывай URL и не используй Markdown.`
     : text;
   contents.push({ role: "user", parts: [{ text: prompt }] });
 
@@ -220,9 +280,15 @@ export default async function handler(req, res) {
 
   try {
     let searchContext = "";
-    if (isSearchIntent(text) && process.env.SERPER_API_KEY) {
-      // Search has a very short budget because Alice expects a response within 4.5 seconds.
-      searchContext = await searchWeb(text, Math.min(SERPER_TIMEOUT_MS, Math.max(0, remainingMs() - 3100)));
+    const searchNeeded = shouldSearch(text, oldHistory);
+    if (searchNeeded && process.env.SERPER_API_KEY) {
+      // For follow-up questions, include the previous searched topic in the query.
+      const searchQuery = buildSearchQuery(text, oldHistory);
+      // Keep the search budget short because Alice expects a response within 4.5 seconds.
+      searchContext = await searchWeb(searchQuery, Math.min(SERPER_TIMEOUT_MS, Math.max(0, remainingMs() - 3100)));
+      if (!searchContext) {
+        console.warn("Search intent detected, but no search results were available.");
+      }
     }
 
     const answer = await askGemini(
@@ -246,4 +312,4 @@ export default async function handler(req, res) {
   }
 }
 
-export { aliceResponse, fitAliceText, isSearchIntent, safeHistory };
+export { aliceResponse, fitAliceText, isSearchIntent, isSearchFollowUp, shouldSearch, buildSearchQuery, safeHistory };
