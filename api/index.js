@@ -252,6 +252,13 @@ async function fetchJson(url, options, timeoutMs) {
   }
 }
 
+function isMoldovanLegalQuery(query) {
+  const value = String(query || "").toLowerCase();
+  const mentionsMoldova = /молдов|republica\\s+moldova|republic\\s+of\\s+moldova/i.test(value);
+  const mentionsLaw = /закон|законопроект|кодекс|нормативн|законодательств|правов|реформ|постановлен|регулирован|legislativ|proiecte?\\s+de\\s+lege|legi?\\s+adoptate|modificări|modificari|acte\\s+normative/i.test(value);
+  return mentionsMoldova && mentionsLaw;
+}
+
 async function searchWeb(query, timeoutMs) {
   const key = process.env.SERPER_API_KEY;
   if (!key || timeoutMs < 150) return "";
@@ -268,11 +275,16 @@ async function searchWeb(query, timeoutMs) {
           ? "qdr:m"
           : undefined;
 
+    const moldovanLegalQuery = isMoldovanLegalQuery(normalizedQuery);
+    // Moldovan legal material is predominantly published in Romanian. Search in that language
+    // and explicitly include the country's legal terminology, while retaining the user's question.
+    const effectiveQuery = moldovanLegalQuery
+      ? `${normalizedQuery} Republica Moldova 2026 modificări legislative legi adoptate proiecte de lege`.slice(0, 700)
+      : normalizedQuery;
     const searchBody = {
-      q: normalizedQuery,
-      // Use Moldova as Google's geographic context for Moldovan legal and local queries.
-      gl: /молдов|республика молдова|кишинев|кишинёв/i.test(normalizedQuery) ? "md" : "ru",
-      hl: "ru",
+      q: effectiveQuery,
+      gl: /молдов|республика молдова|кишинев|кишинёв|republica\\s+moldova/i.test(normalizedQuery) ? "md" : "ru",
+      hl: moldovanLegalQuery ? "ro" : "ru",
       num: 6,
       ...(timeFilter ? { tbs: timeFilter } : {})
     };
@@ -323,6 +335,9 @@ async function searchWeb(query, timeoutMs) {
         continue;
       }
       if (!/^https?:$/.test(new URL(link).protocol) || seenDomains.has(domain)) continue;
+      // Never pass Russian or other foreign-jurisdiction pages as evidence for Moldovan law.
+      // Official Moldovan institutions and other .md publishers remain eligible.
+      if (moldovanLegalQuery && !domain.toLowerCase().endsWith(".md")) continue;
       seenDomains.add(domain);
 
       const date = String(result.date || "").trim().slice(0, 60);
@@ -344,6 +359,8 @@ async function searchWeb(query, timeoutMs) {
     console.info("Serper search completed:", JSON.stringify({
       type: "success",
       source_count: sourceCount,
+      source_domains: [...seenDomains].slice(0, 5),
+      moldovan_legal_query: moldovanLegalQuery,
       answer_box: Boolean(answerBox),
       duration_ms: Date.now() - startedAt
     }));
