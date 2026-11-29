@@ -396,7 +396,7 @@ ${searchContext}
         contents,
         generationConfig: {
           temperature: 0.5,
-          maxOutputTokens: 240
+          maxOutputTokens: 500
         }
       })
     },
@@ -496,7 +496,9 @@ export default async function handler(req, res) {
   // Telegram commands are handled locally unless they explicitly ask Gemini to create an answer.
   const telegramCommand = parseTelegramCommand(text);
   const sendGeneratedAnswerToTelegram = telegramCommand?.type === "answer_request";
-  const requestText = sendGeneratedAnswerToTelegram ? telegramCommand.prompt : text;
+  const requestText = sendGeneratedAnswerToTelegram
+    ? `Подготовь полноценный, полезный ответ на запрос пользователя: ${telegramCommand.prompt}. Не повторяй запрос и не ограничивайся названием темы — предоставь сам результат. Если просят рецепт, обязательно укажи ингредиенты с точными количествами и пошаговое приготовление.`
+    : text;
   if (telegramCommand && !sendGeneratedAnswerToTelegram) {
     let telegramText = "";
     if (telegramCommand.type === "last_answer") {
