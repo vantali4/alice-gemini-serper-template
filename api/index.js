@@ -342,6 +342,116 @@ function isMoldovanLegalQuery(query) {
   return mentionsMoldova && mentionsLaw;
 }
 
+async function fetchWeatherForecast(query, timeoutMs) {
+  if (timeoutMs < 300) return "";
+  const params = new URLSearchParams({
+    latitude: "47.0105",
+    longitude: "28.8638",
+    timezone: "Europe/Chisinau",
+    forecast_days: "2",
+    current: "temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,rain,showers,snowfall,weather_code,cloud_cover,wind_speed_10m,wind_direction_10m,wind_gusts_10m",
+    hourly: "temperature_2m,apparent_temperature,precipitation_probability,precipitation,rain,showers,snowfall,weather_code,cloud_cover,wind_speed_10m,wind_direction_10m,wind_gusts_10m",
+    daily: "weather_code,temperature_2m_max,temperature_2m_min,apparent_temperature_max,apparent_temperature_min,sunrise,sunset,precipitation_sum,precipitation_probability_max,wind_speed_10m_max,wind_gusts_10m_max"
+  });
+  const startedAt = Date.now();
+  try {
+    const { response, data, jsonError } = await fetchJson(
+      "https://api.open-meteo.com/v1/forecast?" + params.toString(),
+      { method: "GET" },
+      Math.min(1500, timeoutMs)
+    );
+    if (!response.ok || jsonError || !data?.hourly?.time || !data?.daily?.time) {
+      console.warn("Weather forecast API failed:", JSON.stringify({
+        status: response?.status || 0,
+        invalid_json: Boolean(jsonError),
+        duration_ms: Date.now() - startedAt
+      }));
+      return "";
+    }
+    const weatherCodes = {
+      0: "ясно", 1: "преимущественно ясно", 2: "переменная облачность", 3: "пасмурно",
+      45: "туман", 48: "изморозевый туман", 51: "слабая морось", 53: "морось",
+      55: "сильная морось", 56: "слабая ледяная морось", 57: "сильная ледяная морось",
+      61: "небольшой дождь", 63: "дождь", 65: "сильный дождь", 66: "слабый ледяной дождь",
+      67: "сильный ледяной дождь", 71: "небольшой снег", 73: "снег", 75: "сильный снег",
+      77: "снежные зёрна", 80: "небольшие ливни", 81: "ливни", 82: "сильные ливни",
+      85: "слабый снегопад", 86: "сильный снегопад", 95: "гроза", 96: "гроза с небольшим градом",
+      99: "гроза с сильным градом"
+    };
+    const current = data.current || {};
+    const daily = data.daily;
+    const hourly = data.hourly;
+    const tomorrow = daily.time.findIndex(day => day > String(current.time || "").slice(0, 10));
+    const dayIndex = tomorrow >= 0 ? tomorrow : Math.min(1, daily.time.length - 1);
+    const targetDate = daily.time[dayIndex];
+    const hourlyRows = [];
+    for (let i = 0; i < hourly.time.length; i++) {
+      if (String(hourly.time[i]).slice(0, 10) !== targetDate) continue;
+      const hour = String(hourly.time[i]).slice(11, 16);
+      hourlyRows.push({
+        time: hour,
+        temp_c: hourly.temperature_2m?.[i],
+        feels_c: hourly.apparent_temperature?.[i],
+        condition: weatherCodes[hourly.weather_code?.[i]] || "не определено",
+        precipitation_probability_pct: hourly.precipitation_probability?.[i],
+        precipitation_mm: hourly.precipitation?.[i],
+        rain_mm: hourly.rain?.[i],
+        snow_cm: hourly.snowfall?.[i],
+        cloud_pct: hourly.cloud_cover?.[i],
+        wind_kmh: hourly.wind_speed_10m?.[i],
+        wind_direction_deg: hourly.wind_direction_10m?.[i],
+        gust_kmh: hourly.wind_gusts_10m?.[i]
+      });
+    }
+    const dailySummary = {
+      date: targetDate,
+      condition: weatherCodes[daily.weather_code?.[dayIndex]] || "не определено",
+      min_temp_c: daily.temperature_2m_min?.[dayIndex],
+      max_temp_c: daily.temperature_2m_max?.[dayIndex],
+      min_feels_c: daily.apparent_temperature_min?.[dayIndex],
+      max_feels_c: daily.apparent_temperature_max?.[dayIndex],
+      precipitation_sum_mm: daily.precipitation_sum?.[dayIndex],
+      precipitation_probability_max_pct: daily.precipitation_probability_max?.[dayIndex],
+      wind_max_kmh: daily.wind_speed_10m_max?.[dayIndex],
+      gust_max_kmh: daily.wind_gusts_10m_max?.[dayIndex],
+      sunrise: daily.sunrise?.[dayIndex],
+      sunset: daily.sunset?.[dayIndex]
+    };
+    const result = {
+      source: "Open-Meteo forecast API",
+      location: "Кишинёв, Республика Молдова",
+      timezone: "Europe/Chisinau",
+      model_update_time: data.current?.time || null,
+      current: {
+        temperature_c: current.temperature_2m,
+        feels_c: current.apparent_temperature,
+        condition: weatherCodes[current.weather_code] || "не определено",
+        humidity_pct: current.relative_humidity_2m,
+        cloud_pct: current.cloud_cover,
+        precipitation_mm: current.precipitation,
+        wind_kmh: current.wind_speed_10m,
+        wind_direction_deg: current.wind_direction_10m,
+        gust_kmh: current.wind_gusts_10m
+      },
+      tomorrow: dailySummary,
+      tomorrow_hourly: hourlyRows
+    };
+    console.info("Weather forecast retrieved:", JSON.stringify({
+      location: "Chisinau",
+      forecast_date: targetDate,
+      hourly_points: hourlyRows.length,
+      duration_ms: Date.now() - startedAt
+    }));
+    return JSON.stringify(result);
+  } catch (error) {
+    console.warn("Weather forecast request failed:", JSON.stringify({
+      type: error?.name === "AbortError" ? "timeout" : "network_error",
+      duration_ms: Date.now() - startedAt
+    }));
+    return "";
+  }
+}
+
 async function searchWeb(query, timeoutMs) {
   const key = process.env.SERPER_API_KEY;
   if (!key || timeoutMs < 150) return "";
@@ -521,7 +631,7 @@ async function askGemini(text, history, searchContext, timeoutMs) {
 16. В конце назови конкретные официальные документы или статьи с датами публикации. Не перечисляй просто названия сайтов. Если официального подтверждения нет, прямо обозначь это.`
     : "";
   const weatherInstructions = weatherQuery
-    ? `\\n\\nСпециальные инструкции для прогноза погоды:\n1. Это запрос на актуальную погоду. Используй только переданные результаты интернет-поиска, не дополняй их догадками.\n2. Если пользователь не назвал другое место, прогноз относится к Кишинёву, Республика Молдова.\n3. Дай подробный, но удобный для прослушивания прогноз: дата и местное время обновления, текущая температура и ощущаемая температура, облачность и состояние неба, вероятность и характер осадков, ветер и порывы с направлением, влажность, предупреждения и заметные изменения температуры.\n4. Если в источниках есть почасовые данные, озвучь изменения по ближайшим часам и выдели наиболее важные часы для дождя, ветра или похолодания. Затем дай общий прогноз на ближайшие сутки.\n5. Не выдумывай отсутствующие показатели. Если почасовых данных или конкретного параметра нет, прямо не называй его. Указывай единицы измерения.\n6. Не зачитывай URL, таблицы и длинный список источников. Сформулируй связный подробный ответ примерно на 700–950 символов.`
+    ? `\\n\\nСпециальные инструкции для прогноза погоды:\n1. Используй структурированные данные погодного API ниже; это основной источник прогноза, а не поисковые сниппеты. Не подменяй прогноз на завтра текущей погодой.\n2. Если пользователь не назвал другое место, прогноз относится к Кишинёву, Республика Молдова.\n3. Если спрашивают «завтра», «на завтра» или называют будущую дату, сначала и подробно озвучь именно этот день: дату, минимум и максимум температуры, ощущаемую температуру (если есть), состояние неба, вероятность и количество осадков, ветер и порывы.\n4. По почасовым данным опиши изменения утром, днём и вечером; выдели часы с наибольшей вероятностью осадков, сильным ветром или резким изменением температуры.\n5. Текущую погоду упоминай только как отдельную короткую справку, если это уместно. Не позволяй ей вытеснить прогноз запрошенного дня.\n6. Не выдумывай отсутствующие показатели. Указывай местное время и единицы измерения. Источник назови Open-Meteo. Ответ — связный, подробный, пригодный для озвучивания, примерно 700–950 символов.`
     : "";
   const prompt = searchContext
     ? `Вопрос пользователя: ${text}
@@ -739,14 +849,18 @@ export default async function handler(req, res) {
     let searchContext = "";
     const searchNeeded = shouldSearch(requestText, oldHistory);
     if (searchNeeded) {
-      // For follow-up questions, include the previous searched topic in the query.
-      const searchQuery = buildSearchQuery(requestText, oldHistory);
-      // Reserve time for Gemini and the Telegram send when this is a send-answer request.
-      const reservedMs = sendGeneratedAnswerToTelegram ? 2500 : isWeatherQuery(requestText) ? 1450 : 2200;
-      if (process.env.SERPER_API_KEY) {
-        searchContext = await searchWeb(searchQuery, Math.min(SERPER_TIMEOUT_MS, Math.max(0, remainingMs() - reservedMs)));
+      // Weather forecasts use structured meteorological data rather than search snippets.
+      if (isWeatherQuery(requestText)) {
+        searchContext = await fetchWeatherForecast(requestText, Math.min(1600, Math.max(0, remainingMs() - 2300)));
       } else {
-        console.warn("Search intent detected, but SERPER_API_KEY is not configured.");
+        // For follow-up questions, include the previous searched topic in the query.
+        const searchQuery = buildSearchQuery(requestText, oldHistory);
+        const reservedMs = sendGeneratedAnswerToTelegram ? 2500 : 2200;
+        if (process.env.SERPER_API_KEY) {
+          searchContext = await searchWeb(searchQuery, Math.min(SERPER_TIMEOUT_MS, Math.max(0, remainingMs() - reservedMs)));
+        } else {
+          console.warn("Search intent detected, but SERPER_API_KEY is not configured.");
+        }
       }
       if (!searchContext) {
         console.warn("Search-required request stopped: no verified search results; Gemini fallback disabled.");
