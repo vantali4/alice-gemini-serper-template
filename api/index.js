@@ -103,7 +103,7 @@ function buildSearchQuery(text, history) {
 
   // Preserve the country and legal domain across short follow-ups, even when
   // the latest utterance itself no longer repeats "Moldova".
-  if (previousMoldovanLegalTopic && !/молдов|republica\\s+moldova|republic\\s+of\\s+moldova/i.test(text)) {
+  if (previousMoldovanLegalTopic && !/молдов|republica\s+moldova|republic\s+of\s+moldova/i.test(text)) {
     return `Republica Moldova legislație ${previousMoldovanLegalTopic.text} ${text}`.slice(0, 700);
   }
 
