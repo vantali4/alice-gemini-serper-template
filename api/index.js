@@ -127,7 +127,7 @@ function findLastAssistantAnswer(history) {
   return [...safeHistory(history)].reverse().find(item =>
     item.role === "model" &&
     item.text &&
-    !/^(?:отправлено в telegram|сообщение отправлено в telegram|не удалось отправить сообщение в telegram|telegram не настроен)/i.test(item.text.trim())
+    !/^(?:отправлено в telegram|сообщение отправлено в telegram|последний ответ отправлен в telegram|не удалось отправить сообщение в telegram|telegram пока не настроен|сообщение слишком длинное|в этой беседе пока нет предыдущего ответа|скажи, например)/i.test(item.text.trim())
   )?.text || "";
 }
 
