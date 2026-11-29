@@ -81,6 +81,8 @@ async function fetchChannelMessages(channelId = DEFAULT_CHANNEL) {\n  const CHAN
 }
 function channelCommand(t) {
   const v = String(t || "").toLowerCase().replace(/ё/g, "е").trim();
+  if (/котенок|котен|kotenok/.test(v) && /(?:выб|переключ|смен|канал|слуш|чита)/.test(v)) return { type: "select", channel: "kotenok" };
+  if (/военкор|rvvoenkor|рввоенкор/.test(v) && /(?:выб|переключ|смен|канал|слуш|чита)/.test(v)) return { type: "select", channel: "rvvoenkor" };
   const numbered = v.match(/(?:прочита(?:й|ть)?|зачита(?:й|ть)?|озвуч(?:ь|ить)?|слушать)\s+(?:сообщение\s+)?(\d{1,2})|(?:сообщение\s+)(\d{1,2})/i);
   if (numbered) {
     const n = Number(numbered[1] || numbered[2]);
