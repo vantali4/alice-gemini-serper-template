@@ -342,7 +342,142 @@ function isMoldovanLegalQuery(query) {
   return mentionsMoldova && mentionsLaw;
 }
 
+async function fetchYrForecast(timeoutMs) {
+  if (timeoutMs < 300) return "";
+  const params = new URLSearchParams({ lat: "47.0105", lon: "28.8638" });
+  const startedAt = Date.now();
+  try {
+    const { response, data, jsonError } = await fetchJson(
+      "https://api.met.no/weatherapi/locationforecast/2.0/compact?" + params.toString(),
+      {
+        method: "GET",
+        headers: {
+          "User-Agent": "AliceWeatherAssistant/1.0 (https://github.com/vantali4/alice-gemini-serper-template)",
+          "Accept": "application/json"
+        }
+      },
+      Math.min(1050, timeoutMs)
+    );
+    const series = data?.properties?.timeseries;
+    if (!response.ok || jsonError || !Array.isArray(series) || !series.length) {
+      console.warn("Yr forecast API failed:", JSON.stringify({
+        status: response?.status || 0,
+        invalid_json: Boolean(jsonError),
+        duration_ms: Date.now() - startedAt
+      }));
+      return "";
+    }
+    const zone = "Europe/Chisinau";
+    const dateFmt = new Intl.DateTimeFormat("en-CA", {
+      timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit"
+    });
+    const hourFmt = new Intl.DateTimeFormat("ru-RU", {
+      timeZone: zone, hour: "2-digit", minute: "2-digit", hourCycle: "h23"
+    });
+    const today = dateFmt.format(new Date());
+    const tomorrowDate = new Date(Date.now() + 86400000);
+    const tomorrow = dateFmt.format(tomorrowDate);
+    const conditionNames = {
+      clearsky: "ясно", fair: "преимущественно ясно", partlycloudy: "переменная облачность",
+      cloudy: "облачно", fog: "туман", lightrain: "небольшой дождь",
+      rain: "дождь", heavyrain: "сильный дождь", lightrainshowers: "небольшие дожди",
+      rainshowers: "ливни", heavyrainshowers: "сильные ливни",
+      lightsleet: "небольшой дождь со снегом", sleet: "дождь со снегом",
+      heavysleet: "сильный дождь со снегом", lightsnow: "небольшой снег",
+      snow: "снег", heavysnow: "сильный снег", lightsnowshowers: "небольшой снегопад",
+      snowshowers: "снегопад", heavysnowshowers: "сильный снегопад",
+      thunderstorms: "гроза", lightrainandthunder: "дождь с грозой",
+      heavyrainandthunder: "сильный дождь с грозой",
+      lightsnowandthunder: "снег с грозой", heavysnowandthunder: "сильный снег с грозой"
+    };
+    const rows = series.map(item => {
+      const instant = item?.data?.instant?.details || {};
+      const next1 = item?.data?.next_1_hours || {};
+      const next6 = item?.data?.next_6_hours || {};
+      const next12 = item?.data?.next_12_hours || {};
+      const summary = next1?.summary?.symbol_code || next6?.summary?.symbol_code || next12?.summary?.symbol_code || "";
+      const symbol = String(summary).replace(/_(day|night|polartwilight)$/i, "");
+      const localDate = dateFmt.format(new Date(item.time));
+      return {
+        time: localDate + " " + hourFmt.format(new Date(item.time)),
+        date: localDate,
+        temperature_c: instant.air_temperature,
+        feels_c: instant.air_temperature,
+        humidity_pct: instant.relative_humidity,
+        cloud_pct: instant.cloud_area_fraction,
+        wind_m_s: instant.wind_speed,
+        wind_direction_deg: instant.wind_from_direction,
+        gust_m_s: instant.wind_speed_of_gust,
+        condition: conditionNames[symbol] || symbol || "не определено",
+        precipitation_next_1h_mm: next1.details?.precipitation_amount,
+        precipitation_probability_next_1h_pct: next1.details?.probability_of_precipitation,
+        precipitation_next_6h_mm: next6.details?.precipitation_amount,
+        precipitation_probability_next_6h_pct: next6.details?.probability_of_precipitation,
+        precipitation_probability_next_12h_pct: next12.details?.probability_of_precipitation
+      };
+    });
+    const tomorrowRows = rows.filter(row => row.date === tomorrow);
+    const todayRows = rows.filter(row => row.date === today);
+    if (!tomorrowRows.length && !todayRows.length) return "";
+    const daily = (items, date) => {
+      if (!items.length) return null;
+      const temps = items.map(x => x.temperature_c).filter(Number.isFinite);
+      const wind = items.map(x => x.wind_m_s).filter(Number.isFinite);
+      const gusts = items.map(x => x.gust_m_s).filter(Number.isFinite);
+      const precip = items.map(x => x.precipitation_next_1h_mm).filter(Number.isFinite);
+      return {
+        date,
+        min_temp_c: temps.length ? Math.min(...temps) : null,
+        max_temp_c: temps.length ? Math.max(...temps) : null,
+        max_wind_m_s: wind.length ? Math.max(...wind) : null,
+        max_gust_m_s: gusts.length ? Math.max(...gusts) : null,
+        precipitation_sum_mm: precip.length ? Number(precip.reduce((a,b)=>a+b,0).toFixed(1)) : null,
+        hourly: items
+      };
+    };
+    const result = {
+      source: "MET Norway / yr.no Locationforecast",
+      location: "Кишинёв, Республика Молдова",
+      timezone: zone,
+      forecast_updated_at: data.properties?.meta?.updated_at || null,
+      note: "Это модельный прогноз, не фактические наблюдения. Ощущаемая температура и вероятность осадков могут отсутствовать в компактном наборе.",
+      today: daily(todayRows, today),
+      tomorrow: daily(tomorrowRows, tomorrow),
+      next_hours: rows.slice(0, 12)
+    };
+    console.info("Yr forecast retrieved:", JSON.stringify({
+      location: "Chisinau", forecast_date: tomorrow,
+      today_points: todayRows.length, tomorrow_points: tomorrowRows.length,
+      duration_ms: Date.now() - startedAt
+    }));
+    return JSON.stringify(result);
+  } catch (error) {
+    console.warn("Yr forecast request failed:", JSON.stringify({
+      type: error?.name === "AbortError" ? "timeout" : "network_error",
+      duration_ms: Date.now() - startedAt
+    }));
+    return "";
+  }
+}
+
 async function fetchWeatherForecast(query, timeoutMs) {
+  const startedAt = Date.now();
+  const yrData = await fetchYrForecast(Math.min(1100, timeoutMs));
+  if (yrData) return yrData;
+  const remaining = Math.max(0, timeoutMs - (Date.now() - startedAt));
+  console.warn("Using Open-Meteo fallback after Yr forecast failure.");
+  const fallback = await fetchOpenMeteoForecast(query, remaining);
+  if (!fallback) return "";
+  try {
+    const parsed = JSON.parse(fallback);
+    parsed.fallback_source = "Open-Meteo (Yr.no недоступен)";
+    return JSON.stringify(parsed);
+  } catch {
+    return fallback;
+  }
+}
+
+async function fetchOpenMeteoForecast(query, timeoutMs) {
   if (timeoutMs < 300) return "";
   const params = new URLSearchParams({
     latitude: "47.0105",
@@ -631,7 +766,7 @@ async function askGemini(text, history, searchContext, timeoutMs) {
 16. В конце назови конкретные официальные документы или статьи с датами публикации. Не перечисляй просто названия сайтов. Если официального подтверждения нет, прямо обозначь это.`
     : "";
   const weatherInstructions = weatherQuery
-    ? `\\n\\nСпециальные инструкции для прогноза погоды:\n1. Используй структурированные данные погодного API ниже; это основной источник прогноза, а не поисковые сниппеты. Не подменяй прогноз на завтра текущей погодой.\n2. Если пользователь не назвал другое место, прогноз относится к Кишинёву, Республика Молдова.\n3. Если спрашивают «завтра», «на завтра» или называют будущую дату, сначала и подробно озвучь именно этот день: дату, минимум и максимум температуры, ощущаемую температуру (если есть), состояние неба, вероятность и количество осадков, ветер и порывы.\n4. По почасовым данным опиши изменения утром, днём и вечером; выдели часы с наибольшей вероятностью осадков, сильным ветром или резким изменением температуры.\n5. Текущую погоду упоминай только как отдельную короткую справку, если это уместно. Не позволяй ей вытеснить прогноз запрошенного дня.\n6. Не выдумывай отсутствующие показатели. Указывай местное время и единицы измерения. Источник назови Open-Meteo. Ответ — связный, подробный, пригодный для озвучивания, примерно 700–950 символов.`
+    ? `\\n\\nСпециальные инструкции для прогноза погоды:\n1. Используй структурированные данные погодного API ниже; это основной источник прогноза, а не поисковые сниппеты. Предпочитай MET Norway / yr.no; если указан fallback_source, используй Open-Meteo и сообщи, что это резервный источник. Не подменяй прогноз на завтра текущей погодой.\n2. Если пользователь не назвал другое место, прогноз относится к Кишинёву, Республика Молдова.\n3. Если спрашивают «завтра», «на завтра» или называют будущую дату, сначала и подробно озвучь именно этот день: дату, минимум и максимум температуры, ощущаемую температуру (если есть), состояние неба, вероятность и количество осадков, ветер и порывы.\n4. По почасовым данным опиши изменения утром, днём и вечером; выдели часы с наибольшей вероятностью осадков, сильным ветром или резким изменением температуры.\n5. Текущую погоду упоминай только как отдельную короткую справку, если это уместно. Не позволяй ей вытеснить прогноз запрошенного дня.\n6. Не выдумывай отсутствующие показатели. У yr.no ветер указан в м/с — при необходимости переведи в км/ч умножением на 3,6. Не называй температуру воздуха ощущаемой, если поле отсутствует. Указывай местное время и единицы измерения. Основной источник — MET Norway / yr.no; если использован резерв, назови Open-Meteo и поясни, что yr.no временно недоступен. Ответ — связный, подробный, пригодный для озвучивания, примерно 700–950 символов.`
     : "";
   const prompt = searchContext
     ? `Вопрос пользователя: ${text}
