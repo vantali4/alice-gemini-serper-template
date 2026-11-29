@@ -71,7 +71,7 @@ async function fetchChannelMessages(url) {
     if (!r.ok) return [];
     const html = await r.text();
     const blocks = html.match(/<div class="tgme_widget_message_text[^"]*"[^>]*>[\s\S]*?<\/div>/gi) || [];
-    return blocks.map(stripChannelHtml).filter(Boolean).slice(-CHANNEL_MAX_MESSAGES);
+    return blocks.map(stripChannelHtml).filter(Boolean).slice(-CHANNEL_MAX_MESSAGES).reverse();
   } catch {
     return [];
   } finally {
