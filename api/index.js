@@ -897,6 +897,11 @@ export default async function handler(req, res) {
   const suppliedHistory = body?.state?.session?.history ?? body?.state?.history ?? body?.session_state?.history;
   const oldHistory = safeHistory(suppliedHistory);
   const feedState = body?.state?.session?.feed ?? body?.state?.feed ?? body?.session_state?.feed ?? null;
+  const telegramListPending = Boolean(
+    body?.state?.session?.telegram_list_pending ??
+    body?.state?.telegram_list_pending ??
+    body?.session_state?.telegram_list_pending
+  );
   console.info("Alice request received:", JSON.stringify({
     command_length: commandText.length,
     original_utterance_length: utteranceText.length,
@@ -956,6 +961,22 @@ export default async function handler(req, res) {
   }
 
   // Telegram commands are handled locally unless they explicitly ask Gemini to create an answer.
+  // After "send list", the next spoken utterance is the list content itself.
+  if (telegramListPending) {
+    if (/^(?:отмена|отмени|не надо|стоп)[.!?]*$/i.test(text)) {
+      const reply = "Отправка списка отменена.";
+      return res.status(200).json(aliceResponse(reply, false, appendHistory(oldHistory, text, reply), { telegram_list_pending: false }));
+    }
+    const telegramText = formatTelegramList(text);
+    const result = await sendTelegramMessage(telegramText, "dictated_list");
+    const reply = result.ok
+      ? "Готово. Твой список отправлен в Telegram, каждый пункт отдельной строкой."
+      : result.reason === "too_long"
+        ? "Список слишком длинный для отправки. Раздели его на несколько частей."
+        : "Не удалось отправить список в Telegram. Попробуй ещё раз.";
+    return res.status(200).json(aliceResponse(reply, false, appendHistory(oldHistory, text, reply), { telegram_list_pending: false }));
+  }
+
   const telegramCommand = parseTelegramCommand(text);
   const sendGeneratedAnswerToTelegram = telegramCommand?.type === "answer_request";
   const requestText = sendGeneratedAnswerToTelegram
@@ -963,7 +984,11 @@ export default async function handler(req, res) {
     : text;
   if (telegramCommand && !sendGeneratedAnswerToTelegram) {
     let telegramText = "";
-    if (telegramCommand.type === "last_answer" || telegramCommand.type === "last_list") {
+    if (telegramCommand.type === "last_list") {
+      const reply = "Хорошо. Продиктуй список целиком, а я отправлю его в Telegram. Каждый пункт будет с новой строки. Чтобы отменить, скажи «отмена».";
+      return res.status(200).json(aliceResponse(reply, false, appendHistory(oldHistory, text, reply), { telegram_list_pending: true }));
+    }
+    if (telegramCommand.type === "last_answer") {
       telegramText = findLastAssistantAnswer(oldHistory);
       if (telegramCommand.type === "last_list") telegramText = formatTelegramList(telegramText);
       if (!telegramText) {
@@ -985,11 +1010,9 @@ export default async function handler(req, res) {
     const result = await sendTelegramMessage(telegramText, telegramCommand.type);
     let reply;
     if (result.ok) {
-      reply = telegramCommand.type === "last_list"
-        ? "Список отправлен в Telegram, каждый пункт отдельной строкой."
-        : telegramCommand.type === "last_answer"
-          ? "Последний ответ отправлен в Telegram."
-          : "Сообщение отправлено в Telegram.";
+      reply = telegramCommand.type === "last_answer"
+        ? "Последний ответ отправлен в Telegram."
+        : "Сообщение отправлено в Telegram.";
     } else if (result.reason === "too_long") {
       reply = "Сообщение слишком длинное для отправки. Сократи его и попробуй ещё раз.";
     } else {
