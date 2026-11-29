@@ -107,16 +107,29 @@ function safeHistory(history) {
 }
 
 function parseTelegramCommand(text) {
-  const value = String(text || "").trim();
+  const value = String(text || "")
+    .trim()
+    .replace(/ё/gi, "е")
+    .replace(/\\s+/g, " ");
 
-  if (/^(?:отправь|перешли|пришли|повтори)\s+(?:мне\s+)?(?:последний|предыдущий)\s+(?:ответ|ответ\s+алисы)(?:\s+в\s+(?:телеграм|telegram))?[.!? ]*$/i.test(value) ||
-      /^(?:отправь|перешли|пришли)\s+(?:в\s+)?(?:телеграм|telegram)\s+(?:последний|предыдущий)\s+ответ[.!? ]*$/i.test(value)) {
+  const action = /\\b(?:отправь|отправить|перешли|переслать|перешли|перешли-ка|пришли|прислать|скинь|скинуть|перекинь|перекинуть|передай|пересылай)\\b/i;
+  const telegram = /\\b(?:в\\s+)?(?:телеграм(?:е|у)?|telegram)\\b/i;
+  const lastAnswer = /\\b(?:последн(?:ий|его|юю|ем)|предыдущ(?:ий|его|ую|ем)|прошл(?:ый|ого|ую)|этот|свой)\\s+(?:(?:мой|твой|текущий|предыдущий|последний)\\s+)?ответ(?:\\s+(?:алисы|нейросети|gemini))?\\b/i;
+
+  if (action.test(value) && lastAnswer.test(value) && telegram.test(value)) {
     return { type: "last_answer" };
   }
 
-  const match = value.match(/^(?:отправь|напиши|передай|перешли|пришли)\s+(?:сообщение\s+)?(?:в\s+)?(?:телеграм|telegram)(?:\s*[:;,—-]\s*|\s+)([\s\S]+)$/i);
+  // Also accept short natural commands where "Telegram" comes before the action.
+  if (telegram.test(value) && action.test(value) && /\\b(?:ответ|последн|предыдущ|прошл)\\w*/i.test(value)) {
+    return { type: "last_answer" };
+  }
+
+  const match = value.match(/^(?:отправь|отправить|напиши|передай|перешли|переслать|пришли|скинь|перекинь)\\s+(?:(?:мне|сообщение)\\s+)?(?:сообщение\\s+)?(?:в\\s+)?(?:телеграм(?:е|у)?|telegram)(?:\\s*[:;,—-]\\s*|\\s+)([\\s\\S]+)$/i);
   if (match) {
     const message = match[1].trim().replace(/^["«](.*)["»]$/s, "$1").trim();
+    // A request to forward the answer must not be treated as a literal message.
+    if (lastAnswer.test(message)) return { type: "last_answer" };
     return message ? { type: "message", text: message } : { type: "missing_message" };
   }
 
@@ -451,7 +464,8 @@ export default async function handler(req, res) {
   const remainingMs = () => TOTAL_RESPONSE_BUDGET_MS - (Date.now() - startedAt);
   const body = req.body && typeof req.body === "object" ? req.body : {};
   const text = String(body?.request?.command || body?.request?.original_utterance || "").trim();
-  const oldHistory = safeHistory(body?.state?.session?.history);
+  const suppliedHistory = body?.state?.session?.history ?? body?.state?.history ?? body?.session_state?.history;
+  const oldHistory = safeHistory(suppliedHistory);
 
   if (!text) {
     return res.status(200).json(aliceResponse(
