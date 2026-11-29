@@ -106,6 +106,83 @@ function safeHistory(history) {
     .map(item => ({ role: item.role, text: item.text.slice(0, MAX_HISTORY_MESSAGE_CHARS) }));
 }
 
+function parseTelegramCommand(text) {
+  const value = String(text || "").trim();
+
+  if (/^(?:отправь|перешли|пришли|повтори)\\s+(?:мне\\s+)?(?:последний|предыдущий)\\s+(?:ответ|ответ\\s+алисы)(?:\\s+в\\s+(?:телеграм|telegram))?[.!? ]*$/i.test(value) ||
+      /^(?:отправь|перешли|пришли)\\s+(?:в\\s+)?(?:телеграм|telegram)\\s+(?:последний|предыдущий)\\s+ответ[.!? ]*$/i.test(value)) {
+    return { type: "last_answer" };
+  }
+
+  const match = value.match(/^(?:отправь|напиши|передай|перешли|пришли)\\s+(?:сообщение\\s+)?(?:в\\s+)?(?:телеграм|telegram)(?:\\s*[:;,—-]\\s*|\\s+)([\\s\\S]+)$/i);
+  if (match) {
+    const message = match[1].trim().replace(/^["«](.*)["»]$/s, "$1").trim();
+    return message ? { type: "message", text: message } : { type: "missing_message" };
+  }
+
+  return null;
+}
+
+function findLastAssistantAnswer(history) {
+  return [...safeHistory(history)].reverse().find(item =>
+    item.role === "model" &&
+    item.text &&
+    !/^(?:отправлено в telegram|сообщение отправлено в telegram|не удалось отправить сообщение в telegram|telegram не настроен)/i.test(item.text.trim())
+  )?.text || "";
+}
+
+function appendHistory(history, userText, assistantText) {
+  return [
+    ...safeHistory(history),
+    { role: "user", text: String(userText || "").slice(0, MAX_HISTORY_MESSAGE_CHARS) },
+    { role: "model", text: String(assistantText || "").slice(0, MAX_HISTORY_MESSAGE_CHARS) }
+  ].slice(-MAX_HISTORY_MESSAGES);
+}
+
+async function sendTelegramMessage(message) {
+  const token = process.env.TELEGRAM_BOT_TOKEN;
+  const chatId = process.env.TELEGRAM_CHAT_ID;
+  if (!token || !chatId) return { ok: false, reason: "not_configured" };
+
+  const text = String(message || "").trim();
+  if (!text) return { ok: false, reason: "empty_message" };
+  if (text.length > 3900) return { ok: false, reason: "too_long" };
+
+  const startedAt = Date.now();
+  try {
+    const { response, data, jsonError } = await fetchJson(
+      `https://api.telegram.org/bot${token}/sendMessage`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chat_id: chatId, text })
+      },
+      900
+    );
+
+    if (!response.ok || jsonError || data?.ok !== true) {
+      console.warn("Telegram send failed:", JSON.stringify({
+        type: !response.ok ? "http_error" : jsonError ? "invalid_json" : "api_error",
+        status: response.status,
+        duration_ms: Date.now() - startedAt
+      }));
+      return { ok: false, reason: "send_failed" };
+    }
+
+    console.info("Telegram message sent:", JSON.stringify({
+      type: "success",
+      duration_ms: Date.now() - startedAt
+    }));
+    return { ok: true };
+  } catch (error) {
+    console.warn("Telegram send failed:", JSON.stringify({
+      type: error?.name === "AbortError" ? "timeout" : "network_error",
+      duration_ms: Date.now() - startedAt
+    }));
+    return { ok: false, reason: error?.name === "AbortError" ? "timeout" : "send_failed" };
+  }
+}
+
 async function fetchJson(url, options, timeoutMs) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), Math.max(100, timeoutMs));
@@ -361,6 +438,43 @@ export default async function handler(req, res) {
     ));
   }
 
+  // Telegram commands are handled locally: they do not consume Gemini or search time.
+  const telegramCommand = parseTelegramCommand(text);
+  if (telegramCommand) {
+    let telegramText = "";
+    if (telegramCommand.type === "last_answer") {
+      telegramText = findLastAssistantAnswer(oldHistory);
+      if (!telegramText) {
+        const reply = "В этой беседе пока нет предыдущего ответа, который можно отправить.";
+        return res.status(200).json(aliceResponse(reply, false, appendHistory(oldHistory, text, reply)));
+      }
+    } else if (telegramCommand.type === "message") {
+      telegramText = telegramCommand.text;
+    } else {
+      const reply = "Скажи, например: «Алиса, отправь в Telegram: буду через 20 минут».";
+      return res.status(200).json(aliceResponse(reply, false, appendHistory(oldHistory, text, reply)));
+    }
+
+    if (!process.env.TELEGRAM_BOT_TOKEN || !process.env.TELEGRAM_CHAT_ID) {
+      const reply = "Telegram пока не настроен. Нужно добавить токен бота и Chat ID в переменные Vercel.";
+      return res.status(200).json(aliceResponse(reply, false, appendHistory(oldHistory, text, reply)));
+    }
+
+    const result = await sendTelegramMessage(telegramText);
+    let reply;
+    if (result.ok) {
+      reply = telegramCommand.type === "last_answer"
+        ? "Последний ответ отправлен в Telegram."
+        : "Сообщение отправлено в Telegram.";
+    } else if (result.reason === "too_long") {
+      reply = "Сообщение слишком длинное для отправки. Сократи его и попробуй ещё раз.";
+    } else {
+      reply = "Не удалось отправить сообщение в Telegram. Проверь настройки бота и попробуй ещё раз.";
+    }
+
+    return res.status(200).json(aliceResponse(reply, false, appendHistory(oldHistory, text, reply)));
+  }
+
   try {
     let searchContext = "";
     const searchNeeded = shouldSearch(text, oldHistory);
@@ -404,4 +518,4 @@ export default async function handler(req, res) {
   }
 }
 
-export { aliceResponse, fitAliceText, isSearchIntent, isSearchFollowUp, shouldSearch, buildSearchQuery, safeHistory };
+export { aliceResponse, fitAliceText, isSearchIntent, isSearchFollowUp, shouldSearch, buildSearchQuery, safeHistory, parseTelegramCommand, findLastAssistantAnswer };
