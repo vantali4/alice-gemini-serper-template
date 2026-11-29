@@ -301,6 +301,74 @@ async function formatDictatedListWithGemini(value) {
     return formatTelegramList(raw);
   }
 }
+async function telegramApi(method, payload, timeoutMs = 900) {
+  const token = process.env.TELEGRAM_BOT_TOKEN;
+  if (!token) return { ok: false, reason: "not_configured" };
+  try {
+    const { response, data, jsonError } = await fetchJson(`https://api.telegram.org/bot${token}/${method}`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload)
+    }, timeoutMs);
+    if (!response.ok || jsonError || data?.ok !== true) {
+      console.warn("Telegram API call failed:", JSON.stringify({ method, status: response.status, error_code: data?.error_code }));
+      return { ok: false, reason: "api_error" };
+    }
+    return { ok: true, result: data.result };
+  } catch (error) {
+    console.warn("Telegram API call failed:", JSON.stringify({ method, error_name: String(error?.name || "Error").slice(0, 40) }));
+    return { ok: false, reason: error?.name === "AbortError" ? "timeout" : "network_error" };
+  }
+}
+function telegramWebhookSecret(token) {
+  return String(token || "").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 256);
+}
+function checklistKeyboard(items, checked = []) {
+  return { inline_keyboard: items.map((item, index) => [{
+    text: (checked[index] ? "☑ " : "☐ ") + item.slice(0, 55), callback_data: "toggle:" + index
+  }]) };
+}
+async function sendTelegramChecklist(value) {
+  const items = String(value || "").split(/\n+/).map(item => item.trim()).filter(Boolean).slice(0, 40);
+  if (!items.length) return { ok: false, reason: "empty_message" };
+  const token = process.env.TELEGRAM_BOT_TOKEN, chatId = process.env.TELEGRAM_CHAT_ID;
+  if (!token || !chatId) return { ok: false, reason: "not_configured" };
+  const webhook = await telegramApi("setWebhook", {
+    url: "https://alice-gemini-serper-template-alice-37dd.vercel.app/api",
+    secret_token: telegramWebhookSecret(token), allowed_updates: ["callback_query"], drop_pending_updates: false
+  });
+  if (!webhook.ok) return { ok: false, reason: "webhook_failed" };
+  const sent = await telegramApi("sendMessage", {
+    chat_id: chatId, text: items.map(item => "☐ " + item).join("\n"), reply_markup: checklistKeyboard(items)
+  });
+  if (sent.ok) console.info("Telegram checklist sent:", JSON.stringify({ item_count: items.length }));
+  return sent;
+}
+async function handleTelegramCallback(req, res, body) {
+  const expected = telegramWebhookSecret(process.env.TELEGRAM_BOT_TOKEN);
+  if (!expected || String(req.headers?.["x-telegram-bot-api-secret-token"] || "") !== expected) return res.status(401).json({ ok: false });
+  const query = body?.callback_query, message = query?.message;
+  const chatId = String(message?.chat?.id ?? "");
+  if (!query?.id || !message?.message_id || chatId !== String(process.env.TELEGRAM_CHAT_ID || "")) {
+    if (query?.id) await telegramApi("answerCallbackQuery", { callback_query_id: query.id, text: "Этот список недоступен." });
+    return res.status(200).json({ ok: true });
+  }
+  const match = String(query.data || "").match(/^toggle:(\d{1,2})$/), lines = String(message.text || "").split("\n");
+  const index = match ? Number(match[1]) : -1;
+  if (index < 0 || index >= lines.length || !/^[☐☑]\s/.test(lines[index])) {
+    await telegramApi("answerCallbackQuery", { callback_query_id: query.id, text: "Пункт не найден." });
+    return res.status(200).json({ ok: true });
+  }
+  const wasChecked = lines[index].startsWith("☑");
+  lines[index] = (wasChecked ? "☐ " : "☑ ") + lines[index].replace(/^[☐☑]\s*/, "");
+  const items = lines.map(line => line.replace(/^[☐☑]\s*/, ""));
+  const checked = lines.map(line => line.startsWith("☑"));
+  await telegramApi("answerCallbackQuery", { callback_query_id: query.id, text: wasChecked ? "Снята отметка" : "Выполнено" });
+  const edited = await telegramApi("editMessageText", {
+    chat_id: chatId, message_id: message.message_id, text: lines.join("\n"), reply_markup: checklistKeyboard(items, checked)
+  });
+  if (!edited.ok) console.warn("Telegram checklist update failed:", JSON.stringify({ item_index: index }));
+  return res.status(200).json({ ok: true });
+}
+
 async function sendTelegramMessage(message, commandType = "unknown") {
   const token = process.env.TELEGRAM_BOT_TOKEN;
   const chatId = process.env.TELEGRAM_CHAT_ID;
@@ -922,9 +990,11 @@ export default async function handler(req, res) {
     return res.status(405).json({ error: "Method not allowed" });
   }
 
+  const body = req.body && typeof req.body === "object" ? req.body : {};
+  if (body?.callback_query) return handleTelegramCallback(req, res, body);
+
   const startedAt = Date.now();
   const remainingMs = () => TOTAL_RESPONSE_BUDGET_MS - (Date.now() - startedAt);
-  const body = req.body && typeof req.body === "object" ? req.body : {};
   const commandText = String(body?.request?.command || "").trim();
   const utteranceText = String(body?.request?.original_utterance || "").trim();
   const text = commandText || utteranceText;
@@ -1002,7 +1072,7 @@ export default async function handler(req, res) {
       return res.status(200).json(aliceResponse(reply, false, appendHistory(oldHistory, text, reply), { telegram_list_pending: false }));
     }
     const telegramText = await formatDictatedListWithGemini(text);
-    const result = await sendTelegramMessage(telegramText, "dictated_list");
+    const result = await sendTelegramChecklist(telegramText);
     const reply = result.ok
       ? "Готово. Твой список отправлен в Telegram, каждый пункт отдельной строкой."
       : result.reason === "too_long"
