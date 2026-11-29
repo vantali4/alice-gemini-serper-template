@@ -49,7 +49,7 @@ const CHANNEL_MAX_MESSAGES = 20;
 const CHANNEL_READ_BATCH = 4;
 function stripChannelHtml(v) {
   return String(v || "")
-    .replace(/<br\\s*\\/?\\s*>/gi, " ")
+    .replace(/<br\s*\/?\s*>/gi, " ")
     .replace(/<[^>]+>/g, " ")
     .replace(/&nbsp;/g, " ")
     .replace(/&amp;/g, "&")
@@ -57,7 +57,7 @@ function stripChannelHtml(v) {
     .replace(/&#39;/g, "'")
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">")
-    .replace(/\\s+/g, " ")
+    .replace(/\s+/g, " ")
     .trim();
 }
 async function fetchChannelMessages() {
@@ -67,7 +67,7 @@ async function fetchChannelMessages() {
     const r = await fetch(CHANNEL_URL, { signal: ctl.signal, headers: { "User-Agent": "Mozilla/5.0" } });
     if (!r.ok) return [];
     const html = await r.text();
-    const blocks = html.match(/<div class="tgme_widget_message_text[^"]*"[^>]*>[\\s\\S]*?<\\/div>/gi) || [];
+    const blocks = html.match(/<div class="tgme_widget_message_text[^"]*"[^>]*>[\s\S]*?<\/div>/gi) || [];
     return blocks.map(stripChannelHtml).filter(Boolean).slice(-CHANNEL_MAX_MESSAGES);
   } catch {
     return [];
